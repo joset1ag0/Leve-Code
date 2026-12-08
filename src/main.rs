@@ -19,6 +19,7 @@ mod skills;
 mod state;
 mod syntax;
 mod term;
+mod theme;
 mod tree;
 mod vault;
 #[cfg(unix)]
@@ -190,6 +191,11 @@ struct App {
     last_tick: Instant,
     /// O que aconteceu no editor e o assistente ainda não soube.
     events: Vec<String>,
+    theme: theme::Theme,
+    /// Retângulos que a janela arredonda nos cantos: (área, raio em pixels).
+    rounds: Vec<(Rect, u16)>,
+    /// O tema mudou: a janela precisa refazer a letra e o tamanho.
+    restyle: bool,
     /// Acesso externo ao MCP, como está configurado.
     #[cfg(unix)]
     access: Option<web::Access>,
@@ -291,6 +297,7 @@ impl App {
             assist::load(&root)
         };
         home::record_open(&root);
+        let look = theme::Theme::load(&root);
         let st = state::load(&root);
         // Workspace novo começa nas conversas recentes, sem busca.
         let _ = scan.send(sessions::Ask::Archived(false));
@@ -316,6 +323,9 @@ impl App {
             ran: HashMap::new(),
             last_tick: Instant::now(),
             events: Vec::new(),
+            theme: look,
+            rounds: Vec::new(),
+            restyle: false,
             #[cfg(unix)]
             access: web::load(),
             // O primeiro aviso não espera o intervalo.
@@ -567,6 +577,10 @@ impl App {
             return;
         }
         self.last_tick = Instant::now();
+        if self.theme.changed(&self.root) {
+            self.theme = theme::Theme::load(&self.root);
+            self.restyle = true;
+        }
         self.wake();
         if self.show_home() && self.last_scan.elapsed() >= RESCAN {
             self.last_scan = Instant::now();
@@ -1644,6 +1658,7 @@ impl App {
     }
 
     fn draw(&mut self, f: &mut Frame) {
+        self.rounds.clear();
         let [bar, body, status] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)])
                 .areas(f.area());
@@ -1765,16 +1780,22 @@ impl App {
                 // Terminal é amarelo, arquivo é cinza; a aba ativa é a mais clara.
                 let term = matches!(&self.tabs[i], Tab::Term(_));
                 let (on, off) = match (term, self.pixels) {
-                    (true, true) => (Color::Rgb(0xf2, 0xc9, 0x4c), Color::Rgb(0x8f, 0x78, 0x2e)),
-                    (true, false) => (Color::Indexed(220), Color::Indexed(136)),
-                    (false, true) => (Color::Rgb(0xc3, 0xc7, 0xd0), Color::Rgb(0x6c, 0x71, 0x7c)),
-                    (false, false) => (Color::Indexed(250), Color::Indexed(243)),
+                    (_, true) => {
+                        let name = if term { "aba-terminal" } else { "aba-arquivo" };
+                        let (on, off) = (self.theme.look(&format!("{name}:ativa")), self.theme.look(name));
+                        (
+                            (on.bg.unwrap_or(Color::Indexed(220)), on.fg.unwrap_or(Color::Black)),
+                            (off.bg.unwrap_or(Color::Indexed(136)), off.fg.unwrap_or(Color::Black)),
+                        )
+                    }
+                    (true, false) => ((Color::Indexed(220), Color::Black), (Color::Indexed(136), Color::Black)),
+                    (false, false) => ((Color::Indexed(250), Color::Black), (Color::Indexed(243), Color::Black)),
                 };
                 let st = match (i == self.active && !self.home, color) {
                     (true, Some(c)) => Style::default().fg(Color::Black).bg(c).add_modifier(Modifier::BOLD),
-                    (true, None) => Style::default().fg(Color::Black).bg(on).add_modifier(Modifier::BOLD),
+                    (true, None) => Style::default().fg(on.1).bg(on.0).add_modifier(Modifier::BOLD),
                     (false, Some(c)) => Style::default().fg(c),
-                    (false, None) => Style::default().fg(Color::Black).bg(off),
+                    (false, None) => Style::default().fg(off.1).bg(off.0),
                 };
                 Span::styled(l.as_str(), st)
             })
@@ -1782,14 +1803,21 @@ impl App {
         let home = if self.show_home() { Modifier::REVERSED | Modifier::BOLD } else { Modifier::DIM };
         spans.insert(0, Span::styled(HOME, Style::default().add_modifier(home)));
         spans.push(Span::raw(" + "));
+        if self.pixels {
+            if let Some(bg) = self.theme.look("barra").bg {
+                f.buffer_mut().set_style(area, Style::default().bg(bg));
+            }
+        }
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         // Só a janela alcança a área de transferência; no terminal, quem copia e cola é ele.
         (self.copy_hit, self.paste_hit) = ((0, 0), (0, 0));
         let end = area.x + area.width;
         if self.pixels && x + 3 + 17 <= end {
-            let st = Style::default().bg(self.tones().1);
+            let st = self.button();
             f.buffer_mut().set_string(end - 16, area.y, " copiar ", st);
             f.buffer_mut().set_string(end - 7, area.y, " colar ", st);
+            self.round(Rect::new(end - 16, area.y, 8, 1), "botao");
+            self.round(Rect::new(end - 7, area.y, 7, 1), "botao");
             self.copy_hit = (end - 16, end - 8);
             self.paste_hit = (end - 7, end);
         }
@@ -1833,7 +1861,11 @@ impl App {
     }
 
     fn draw_status(&self, buf: &mut Buffer, area: Rect) {
-        let st = Style::default().add_modifier(Modifier::REVERSED);
+        let foot = self.theme.look("rodape");
+        let st = match (self.pixels, foot.bg, foot.fg) {
+            (true, Some(bg), Some(fg)) => Style::default().bg(bg).fg(fg),
+            _ => Style::default().add_modifier(Modifier::REVERSED),
+        };
         buf.set_style(area, st);
         let left = match &self.mode {
             Mode::Form(_) => " Tab muda de campo · Enter confirma · Esc cancela".into(),

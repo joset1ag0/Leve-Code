@@ -132,6 +132,10 @@ O resumo é feito pelo próprio Claude Code, em segundo plano (`claude -p` com o
 
 Conversas disparadas por programa (`claude -p`, como as rotinas agendadas) não aparecem.
 
+### Aparência (temas)
+
+As cores, os cantos arredondados e a altura da linha da janela vêm de um arquivo no jeito do CSS. O padrão está em [`assets/tema.css`](assets/tema.css); o que você puser em `~/.config/leve/tema.css` (vale sempre) ou em `.leve/tema.css` (só no projeto) passa por cima, e a janela se atualiza sozinha em poucos segundos. Os componentes e as propriedades estão em [TEMAS.md](TEMAS.md). No modo terminal o tema não se aplica.
+
 ### Projetos em alta
 
 Acima da lista há abas: "conversas" e os projetos que você mais abriu "hoje", "na semana", "no mês" e "no ano" (últimas 24 horas, 7, 30 e 365 dias). Conta uma abertura cada vez que o leve abre uma pasta, ao iniciar ou ao trocar de workspace. ← e → (ou `0` a `4`, ou um clique) trocam de aba; Enter ou um clique abre o projeto. As aberturas ficam em `~/.local/state/leve/aberturas.tsv`, só no seu computador.

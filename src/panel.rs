@@ -444,6 +444,7 @@ impl App {
                 let area = centered(f.area(), 76, 38);
                 self.panel_rect = area;
                 f.render_widget(Clear, area);
+                self.rounds.retain(|(r, _)| !r.intersects(area));
                 let title = format!(" sobre · leve {} ", env!("CARGO_PKG_VERSION"));
                 f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(title)), area);
             }
@@ -666,7 +667,8 @@ impl App {
 
     /// Botões em linha, quebrando quando não cabem. Devolve as linhas usadas.
     fn draw_buttons(&mut self, f: &mut Frame, area: Rect, buttons: &[(String, String)], draw: bool) -> u16 {
-        let (_, chip, _, soft) = self.tones();
+        let (_, _, _, soft) = self.tones();
+        let chip = self.button();
         let (mut x, mut line) = (area.x, 0u16);
         for (i, (label, hotkey)) in buttons.iter().enumerate() {
             let hot = if hotkey.is_empty() { String::new() } else { format!("{hotkey} ") };
@@ -677,8 +679,9 @@ impl App {
             if draw && line < area.height {
                 let y = area.y + line;
                 let buf = f.buffer_mut();
-                buf.set_string(x, y, format!(" {label} "), Style::default().bg(chip));
-                buf.set_string(x + w - hot.chars().count() as u16, y, &hot, Style::default().bg(chip).fg(soft));
+                buf.set_string(x, y, format!(" {label} "), chip);
+                buf.set_string(x + w - hot.chars().count() as u16, y, &hot, chip.fg(soft));
+                self.round(Rect::new(x, y, w, 1), "botao");
                 self.chip_hits.push((Rect::new(x, y, w, 1), i));
             }
             x += w + 1;
@@ -700,11 +703,16 @@ impl App {
         let h = (p.rows.len().max(8) as u16 + fixed).min(full.height.saturating_sub(2)).max(fixed.min(full.height));
         let area = centered(full, w, h);
         f.render_widget(Clear, area);
+        // Na janela o painel é uma superfície de cantos redondos, sem moldura de traços.
+        let edge = if self.pixels { bg } else { soft };
+        // O que ficou por baixo do painel não tem mais canto para arredondar.
+        self.rounds.retain(|(r, _)| !r.intersects(area));
+        self.round(area, "painel");
         let block = Block::bordered()
             .style(Style::default().bg(bg))
-            .border_style(Style::default().fg(soft))
+            .border_style(Style::default().fg(edge))
             .title(format!(" {} ", p.title))
-            .title_style(Style::default().add_modifier(Modifier::BOLD));
+            .title_style(Style::default().fg(Color::Reset).add_modifier(Modifier::BOLD));
         let inner = block.inner(area);
         f.render_widget(block, area);
         let (x, mut y) = (inner.x + 1, inner.y);
@@ -765,11 +773,16 @@ impl App {
         let h = (2 + hint.len() as u16 + gap + form.fields.len() as u16 * 3 + 1 + blines).min(full.height);
         let area = centered(full, w, h);
         f.render_widget(Clear, area);
+        // Na janela o painel é uma superfície de cantos redondos, sem moldura de traços.
+        let edge = if self.pixels { bg } else { soft };
+        // O que ficou por baixo do painel não tem mais canto para arredondar.
+        self.rounds.retain(|(r, _)| !r.intersects(area));
+        self.round(area, "painel");
         let block = Block::bordered()
             .style(Style::default().bg(bg))
-            .border_style(Style::default().fg(soft))
+            .border_style(Style::default().fg(edge))
             .title(format!(" {} ", form.title))
-            .title_style(Style::default().add_modifier(Modifier::BOLD));
+            .title_style(Style::default().fg(Color::Reset).add_modifier(Modifier::BOLD));
         let inner = block.inner(area);
         f.render_widget(block, area);
         let (x, mut y) = (inner.x + 1, inner.y);
@@ -780,12 +793,14 @@ impl App {
         }
         y += gap;
         let mut cursor = None;
+        let mut round = Vec::new();
         for (i, field) in form.fields.iter().enumerate() {
             let focused = i == form.focus;
             let label = Style::default().fg(if focused { Color::Reset } else { soft });
             buf.set_stringn(x, y, &field.label, inner_w as usize, label);
             let line = Rect::new(x, y + 1, inner_w, 1);
             buf.set_style(line, Style::default().bg(field_bg));
+            round.push(line);
             if focused {
                 buf.set_style(Rect::new(x, y + 1, 1, 1), Style::default().bg(accent));
             }
@@ -806,6 +821,9 @@ impl App {
             y += 3;
         }
         buf.set_stringn(x, y, &form.error, inner_w as usize, Style::default().fg(Color::Red));
+        for line in round {
+            self.round(line, "campo");
+        }
         self.draw_buttons(f, Rect::new(x, y + 1, inner_w, blines), &buttons, true);
         let hits = [Hit::Confirm, Hit::Cancel, Hit::Reveal, Hit::Forgot];
         self.form_hits.extend(self.chip_hits.iter().map(|(r, i)| (*r, hits[*i])));

@@ -145,7 +145,10 @@ impl Gui {
         let lm = self.font.horizontal_line_metrics(self.px);
         let (asc, line) = lm.map_or((self.px, self.px * 1.2), |m| (m.ascent, m.new_line_size));
         self.ascent = asc.round() as i32;
-        self.ch = line.ceil().max(1.0) as usize;
+        // O tema pode pedir linhas mais altas; a letra fica no meio da linha.
+        let natural = line.ceil().max(1.0);
+        self.ch = (natural * self.app.theme.line()).round() as usize;
+        self.ascent += ((self.ch as f32 - natural) / 2.0).round() as i32;
         self.cw = self.font.metrics('M', self.px).advance_width.ceil().max(1.0) as usize;
         self.glyphs.clear();
         self.titles.clear();
@@ -362,7 +365,9 @@ impl Gui {
         let cursor = self.app.cursor;
         let (cw, ch, ascent) = (self.cw, self.ch, self.ascent);
         let area = self.term.backend().buffer().area;
-        let mut px = vec![BG; sw * sh];
+        let window = self.app.theme.look("janela");
+        let (bg0, fg0) = (window.bg.map_or(BG, |c| rgb(c, BG)), window.fg.map_or(FG, |c| rgb(c, FG)));
+        let mut px = vec![bg0; sw * sh];
         let rect = |px: &mut [u32], x0: usize, y0: usize, w: usize, h: usize, color: u32| {
             for y in y0..(y0 + h).min(sh) {
                 let row = y * sw;
@@ -373,7 +378,7 @@ impl Gui {
         for y in 0..area.height {
             for x in 0..area.width {
                 let cell = &self.term.backend().buffer()[(x, y)];
-                let (mut fg, mut bg) = (rgb(cell.fg, FG), rgb(cell.bg, BG));
+                let (mut fg, mut bg) = (rgb(cell.fg, fg0), rgb(cell.bg, bg0));
                 let md = cell.modifier;
                 let on_cursor = cursor == Some((x, y));
                 if md.contains(Modifier::REVERSED) != (on_cursor || self.selected(x, y)) {
@@ -435,6 +440,40 @@ impl Gui {
                 }
             }
         }
+        // Cantos redondos: fora do arco, o pixel volta a ser o fundo que está em volta.
+        for &(r, radius) in &self.app.rounds {
+            let (x0, y0) = (r.x as usize * cw, r.y as usize * ch);
+            let (x1, y1) = (((r.x + r.width) as usize * cw).min(sw), ((r.y + r.height) as usize * ch).min(sh));
+            if x1 <= x0 || y1 <= y0 {
+                continue;
+            }
+            let rad = (radius as usize).min((x1 - x0) / 2).min((y1 - y0) / 2);
+            // O fundo em volta é o do pixel logo acima do canto, ou o da janela.
+            let around = |px: &[u32], x: usize, y: usize| if y > 0 && x < sw { px[(y - 1) * sw + x] } else { bg0 };
+            let outside = [around(&px, x0, y0), around(&px, x1 - 1, y0)];
+            let below = |px: &[u32], x: usize| if y1 < sh { px[y1 * sw + x] } else { bg0 };
+            let outside_low = [below(&px, x0), below(&px, x1 - 1)];
+            for dy in 0..rad {
+                for dx in 0..rad {
+                    // Distância ao centro do arco; a borda é suavizada em um pixel.
+                    let (fx, fy) = (rad as f32 - dx as f32 - 0.5, rad as f32 - dy as f32 - 0.5);
+                    let cover = ((fx * fx + fy * fy).sqrt() - rad as f32 + 0.5).clamp(0.0, 1.0);
+                    if cover <= 0.0 {
+                        continue;
+                    }
+                    let a = (cover * 255.0) as u32;
+                    for (px_x, px_y, color) in [
+                        (x0 + dx, y0 + dy, outside[0]),
+                        (x1 - 1 - dx, y0 + dy, outside[1]),
+                        (x0 + dx, y1 - 1 - dy, outside_low[0]),
+                        (x1 - 1 - dx, y1 - 1 - dy, outside_low[1]),
+                    ] {
+                        let i = px_y * sw + px_x;
+                        px[i] = blend(px[i], color, a);
+                    }
+                }
+            }
+        }
         for b in &self.app.big {
             let rows = b.rows as usize * ch;
             let size = (rows as f32 * if b.rows == 1 { 0.9 } else { 0.72 }).round();
@@ -443,7 +482,7 @@ impl Gui {
                 .horizontal_line_metrics(size)
                 .map_or((size, 0.0), |m| (m.ascent, m.descent));
             let base = b.y as f32 * ch as f32 + (rows as f32 - (asc - desc)) / 2.0 + asc;
-            let fg = rgb(b.fg, FG);
+            let fg = rgb(b.fg, fg0);
             let end = ((b.x + b.max) as usize * cw).min(sw) as f32;
             let mut pen = b.x as f32 * cw as f32;
             for c in b.text.chars() {
@@ -620,6 +659,11 @@ impl ApplicationHandler<Msg> for Gui {
         }
         let before = self.app.root.clone();
         housekeeping(&mut self.app, &mut self.last_save);
+        if std::mem::take(&mut self.app.restyle) {
+            let scale = self.screen.as_ref().map_or(1.0, |s| s.window.scale_factor());
+            self.set_font(scale);
+            self.fit();
+        }
         if before != self.app.root {
             self.redraw();
         }

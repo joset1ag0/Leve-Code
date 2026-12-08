@@ -117,9 +117,32 @@ impl App {
     /// as da paleta dela; no terminal, as de 256 cores.
     pub(crate) fn tones(&self) -> (Color, Color, Color, Color) {
         if self.pixels {
-            (Color::Rgb(0x23, 0x26, 0x2e), Color::Rgb(0x2e, 0x32, 0x3d), Color::Rgb(0x5f, 0xa8, 0xee), Color::Rgb(0x9a, 0xa0, 0xad))
+            let t = &self.theme;
+            (
+                t.look("cartao").bg.unwrap_or(Color::Indexed(235)),
+                t.look("cartao:escolhido").bg.unwrap_or(Color::Indexed(238)),
+                t.look("destaque").fg.unwrap_or(Color::Indexed(75)),
+                t.look("apagado").fg.unwrap_or(Color::Indexed(246)),
+            )
         } else {
             (Color::Indexed(235), Color::Indexed(238), Color::Indexed(75), Color::Indexed(246))
+        }
+    }
+
+    /// Estilo de botão: o do tema na janela; no terminal, o fundo de cartão escolhido.
+    pub(crate) fn button(&self) -> Style {
+        let look = self.theme.look("botao");
+        match (self.pixels, look.bg) {
+            (true, Some(bg)) => Style::default().bg(bg).fg(look.fg.unwrap_or(Color::Reset)),
+            _ => Style::default().bg(self.tones().1),
+        }
+    }
+
+    /// Pede à janela para arredondar os cantos desta área, com o raio do componente.
+    pub(crate) fn round(&mut self, area: Rect, name: &str) {
+        let radius = self.theme.look(name).radius;
+        if self.pixels && radius > 0 {
+            self.rounds.push((area, radius));
         }
     }
 
@@ -170,7 +193,8 @@ impl App {
                 cx = x;
                 y += 2;
             }
-            buf.set_string(cx, y, &text, Style::default().bg(card_sel));
+            buf.set_string(cx, y, &text, self.button());
+            self.round(Rect::new(cx, y, cw, 1), "botao");
             self.home_chips.push((Rect::new(cx, y, cw, 1), key));
             cx += cw + 1;
         }
@@ -203,6 +227,7 @@ impl App {
         let fw = w.saturating_sub(bw);
         let field = Rect::new(x, y, fw, 1);
         buf.set_style(field, Style::default().bg(if self.home_typing { card_sel } else { card }));
+        self.round(field, "campo");
         if self.home_query.is_empty() && !self.home_typing {
             buf.set_stringn(x + 1, y, "buscar nas conversas: clique aqui ou tecle /", fw.saturating_sub(2) as usize, Style::default().fg(soft));
         } else {
@@ -219,7 +244,8 @@ impl App {
         let mut bx = x + fw + 1;
         for (act, text) in buttons {
             let tw = text.chars().count() as u16;
-            buf.set_string(bx, y, text, Style::default().bg(card_sel));
+            buf.set_string(bx, y, text, self.button());
+            self.round(Rect::new(bx, y, tw, 1), "botao");
             self.home_acts.push((Rect::new(bx, y, tw, 1), act));
             bx += tw + 1;
         }
@@ -242,7 +268,8 @@ impl App {
         let shelf = if self.home_shelf { " ver as recentes " } else { " ver as arquivadas " };
         let sw = shelf.chars().count() as u16;
         if sw + 30 < w && !trend {
-            buf.set_string(x + w - sw, y, shelf, Style::default().bg(card_sel));
+            buf.set_string(x + w - sw, y, shelf, self.button());
+            self.round(Rect::new(x + w - sw, y, sw, 1), "botao");
             self.home_acts.push((Rect::new(x + w - sw, y, sw, 1), 'v'));
         }
         y += 2;
@@ -263,6 +290,7 @@ impl App {
             let selected = i == self.home_sel;
             let r = Rect::new(x, y, w, CARD_H);
             buf.set_style(r, Style::default().bg(if selected { card_sel } else { card }));
+            self.round(r, "cartao");
             if selected {
                 buf.set_style(Rect::new(x, y, 1, CARD_H), Style::default().bg(accent));
             }
@@ -287,6 +315,7 @@ impl App {
                 for (act, text) in acts {
                     let tw = text.chars().count() as u16;
                     buf.set_string(ax + 1, y + 1, text, Style::default().bg(card));
+                    self.round(Rect::new(ax + 1, y + 1, tw, 1), "botao");
                     self.home_acts.push((Rect::new(ax + 1, y + 1, tw, 1), act));
                     ax += tw + 1;
                 }
