@@ -1,0 +1,53 @@
+name: release
+
+# Publica a release quando a versão do Cargo.toml muda no main:
+# compila os dois binários que o install.sh baixa e cria a tag vX.Y.Z.
+on:
+  push:
+    branches: [main]
+    paths: [Cargo.toml]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Ver se a versão já foi publicada
+        id: versao
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "a release v$version já existe; nada a fazer"
+            echo "nova=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "nova=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Compilado num sistema antigo para exigir só a glibc 2.31.
+      - name: Binário com janela
+        if: steps.versao.outputs.nova == 'true'
+        run: |
+          docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo \
+            -v "$PWD":/src -w /src rust:1-slim-bullseye \
+            cargo build --release --locked --target-dir target/antigo
+          cp target/antigo/release/leve leve-x86_64-linux
+
+      - name: Binário só de terminal
+        if: steps.versao.outputs.nova == 'true'
+        run: |
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --no-default-features --target x86_64-unknown-linux-musl
+          cp target/x86_64-unknown-linux-musl/release/leve leve-x86_64-linux-terminal
+
+      - name: Publicar
+        if: steps.versao.outputs.nova == 'true'
+        run: |
+          gh release create "v${{ steps.versao.outputs.version }}" leve-x86_64-linux leve-x86_64-linux-terminal \
+            --target "$GITHUB_SHA" --title "leve ${{ steps.versao.outputs.version }}" --generate-notes
