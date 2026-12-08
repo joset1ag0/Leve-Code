@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- Seriema correndo: a ave veloz do cerrado, mascote do leve -->
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="#f4bd4a"/>
+  <clipPath id="c"><rect x="6" y="6" width="116" height="116" rx="26"/></clipPath>
+  <circle cx="98" cy="26" r="30" fill="#f9d77a" opacity=".55" clip-path="url(#c)"/>
+  <ellipse cx="62" cy="108" rx="40" ry="4" fill="#b9802a" opacity=".45"/>
+  <!-- rastro de velocidade -->
+  <g stroke="#fff6dd" stroke-width="4" stroke-linecap="round">
+    <path d="M14 38h14M10 82h12M16 92h10"/>
+  </g>
+  <!-- perna de trás -->
+  <path d="M50 76 L38 90 L22 96 M22 96 l-7 5 M22 96 l-2 8" fill="none" stroke="#c9431f" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- cauda -->
+  <path d="M40 62 L12 50 L16 60 L10 66 L38 72 Z" fill="#8f7a63"/>
+  <path d="M19 53 L22 62 M27 56 L29 66" stroke="#4a3d31" stroke-width="3" stroke-linecap="round"/>
+  <!-- pescoço -->
+  <path d="M76 60 C84 54 86 46 90 36" fill="none" stroke="#d8c7ab" stroke-width="10" stroke-linecap="round"/>
+  <!-- corpo -->
+  <ellipse cx="58" cy="66" rx="25" ry="14" transform="rotate(-12 58 66)" fill="#d8c7ab"/>
+  <!-- asa -->
+  <path d="M40 66 C46 54 64 52 74 58 C70 70 54 76 40 66 Z" fill="#8f7a63"/>
+  <path d="M47 65 C54 60 62 59 69 60" fill="none" stroke="#6f5d4a" stroke-width="2" stroke-linecap="round"/>
+  <!-- perna da frente -->
+  <path d="M64 78 L78 90 L92 102 M92 102 h9 M92 102 l6 5" fill="none" stroke="#e2552d" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- crista -->
+  <g stroke="#4a3d31" stroke-width="2.6" stroke-linecap="round">
+    <path d="M97 25 L99 12M99 26 L105 14M101 27 L110 18"/>
+  </g>
+  <!-- cabeça -->
+  <circle cx="92" cy="33" r="9.5" fill="#d8c7ab"/>
+  <!-- bico -->
+  <path d="M99 29 L115 34 C116 36 114 38 112 37 L100 38 Z" fill="#e2552d"/>
+  <!-- olho -->
+  <circle cx="94" cy="31" r="4.2" fill="#6ec5e8"/>
+  <circle cx="94.6" cy="31" r="2" fill="#1c1a17"/>
+  <circle cx="95.3" cy="30.3" r=".7" fill="#fff"/>
+</svg>

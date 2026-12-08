@@ -1,6 +1,8 @@
+<p align="center"><img src="assets/leve.svg" width="128" alt="Seriema correndo, mascote do leve"></p>
+
 # leve
 
-Editor de terminal leve, com Claude Code embutido.
+Editor de terminal leve, com Claude Code embutido. O mascote é a seriema, a ave corredora do cerrado.
 
 Um binário único de cerca de 1 MB que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
 
@@ -24,6 +26,14 @@ Um binário único de cerca de 1 MB que junta árvore de pastas, abas de arquivo
 - **Plugins do git:** cole o endereço de um repositório e ele é clonado e ligado ao ambiente.
 
 ## Instalar
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/joset1ag0/leve-code/main/install.sh | sh
+```
+
+Em Linux x86_64 o instalador baixa o binário pronto para `~/.local/bin/leve`. Em outros sistemas ele compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado. No Linux ele também põe o ícone no menu de aplicativos e na área de trabalho.
+
+### Compilar à mão
 
 Precisa do [Rust](https://rustup.rs).
 
