@@ -80,7 +80,7 @@ Arquivo:  Ctrl-S salva · Ctrl-F busca (Enter vazio repete)
 Mouse:    clique em aba, arquivo, pasta, lista, botão e campo · roda rola
           × fecha a aba · + abre terminal
           na guia: botão direito renomeia · roda troca a cor
-Janela:   arrastar seleciona e copia · Ctrl-Shift-V cola (no arquivo, Ctrl-V)
+Janela:   arrastar seleciona e copia · Ctrl-V, botão direito ou o botão colar cola
           Ctrl + e Ctrl - mudam o tamanho da letra
 
 Abrindo de novo na mesma pasta, as abas, os nomes, o texto e os
@@ -119,6 +119,8 @@ enum Prompt {
     RenameFile,
     /// Senha do cofre; o segundo campo diz se depois abre a lista de grupos.
     Unlock(String, bool),
+    /// Senha esquecida: apaga o cofre e cria um vazio com senha nova.
+    ResetVault(String),
     NewVault,
     NewGroup(String),
     /// Segredo novo: (cofre, grupo).
@@ -176,6 +178,10 @@ struct App {
     /// Onde cada coisa foi desenhada, para o mouse saber o que foi clicado.
     tab_hits: Vec<(u16, u16, usize)>,
     plus_hit: (u16, u16),
+    copy_hit: (u16, u16),
+    paste_hit: (u16, u16),
+    /// Pedido à janela, que é quem alcança a área de transferência: copiar (true) ou colar.
+    clip: Option<bool>,
     close_hit: (u16, u16),
     side: Rect,
     main: Rect,
@@ -198,12 +204,25 @@ struct App {
     /// A primeira lista de conversas já chegou.
     loaded: bool,
     /// Pede uma nova leitura das conversas.
-    scan: Sender<()>,
+    scan: Sender<sessions::Ask>,
     last_scan: Instant,
     home_sel: usize,
     home_top: usize,
     home_cards: Vec<(Rect, usize)>,
     home_chips: Vec<(Rect, char)>,
+    /// Botões da busca e da conversa escolhida, e a ação de cada um.
+    home_acts: Vec<(Rect, char)>,
+    home_query: String,
+    /// Marca do último pedido de lista feito; ver `sessions::view_key`.
+    home_view: String,
+    /// O teclado está no campo de busca.
+    home_typing: bool,
+    /// Mostrando as conversas arquivadas.
+    home_shelf: bool,
+    /// Esperando a resposta de uma busca.
+    home_busy: bool,
+    /// Conversa cujo "excluir" espera a confirmação.
+    home_del: Option<String>,
     home_hit: (u16, u16),
     /// Conversa a retomar depois da troca de workspace: (código, título).
     resume: Option<(String, String)>,
@@ -234,9 +253,11 @@ fn nav(k: &KeyEvent, len: usize, sel: &mut usize) -> bool {
 }
 
 impl App {
-    fn new(root: PathBuf, tx: Sender<Msg>, scan: Sender<()>) -> Self {
+    fn new(root: PathBuf, tx: Sender<Msg>, scan: Sender<sessions::Ask>) -> Self {
         let st = state::load(&root);
-        let _ = scan.send(());
+        // Workspace novo começa nas conversas recentes, sem busca.
+        let _ = scan.send(sessions::Ask::Archived(false));
+        let _ = scan.send(sessions::Ask::Find(String::new()));
         let mut app = App {
             tree: Tree::new(root.clone(), st.expanded.into_iter().collect()),
             root,
@@ -260,6 +281,9 @@ impl App {
             switch: None,
             tab_hits: Vec::new(),
             plus_hit: (0, 0),
+            copy_hit: (0, 0),
+            paste_hit: (0, 0),
+            clip: None,
             close_hit: (0, 0),
             side: Rect::default(),
             main: Rect::default(),
@@ -281,6 +305,13 @@ impl App {
             home_top: 0,
             home_cards: Vec::new(),
             home_chips: Vec::new(),
+            home_acts: Vec::new(),
+            home_query: String::new(),
+            home_view: sessions::view_key(false, false, ""),
+            home_typing: false,
+            home_shelf: false,
+            home_busy: false,
+            home_del: None,
             home_hit: (0, 0),
             resume: None,
             vaults: HashMap::new(),
@@ -489,7 +520,7 @@ impl App {
         self.last_tick = Instant::now();
         if self.show_home() && self.last_scan.elapsed() >= RESCAN {
             self.last_scan = Instant::now();
-            let _ = self.scan.send(());
+            let _ = self.scan.send(sessions::Ask::Scan);
         }
         for r in auto::routines(&self.root) {
             let Some(every) = r.every else { continue };
@@ -569,14 +600,17 @@ impl App {
             }
             Msg::Ctl(tool, args, reply) => {
                 #[cfg(unix)]
-                let _ = reply.send(self.ctl(&tool, &args));
+                self.ctl_reply(&tool, &args, reply);
                 #[cfg(not(unix))]
                 let _ = (tool, args, reply);
             }
-            Msg::Sessions(list) => {
+            // Lista de um pedido que já não é o da tela (busca trocada no meio) não entra.
+            Msg::Sessions(_, view) if view != self.home_view => {}
+            Msg::Sessions(list, _) => {
                 self.home_sel = self.home_sel.min(list.len().saturating_sub(1));
                 self.sessions = list;
                 self.loaded = true;
+                self.home_busy = false;
             }
         }
     }
@@ -665,6 +699,10 @@ impl App {
             let middle = m.kind == MouseEventKind::Down(MouseButton::Middle);
             if left && x >= self.home_hit.0 && x < self.home_hit.1 {
                 self.go_home();
+            } else if left && x >= self.copy_hit.0 && x < self.copy_hit.1 {
+                self.clip = Some(true);
+            } else if left && x >= self.paste_hit.0 && x < self.paste_hit.1 {
+                self.clip = Some(false);
             } else if let Some(&(_, _, i)) = self.tab_hits.iter().find(|h| x >= h.0 && x < h.1) {
                 let close = left && i == self.active && x >= self.close_hit.0 && x < self.close_hit.1;
                 if left || middle {
@@ -715,18 +753,24 @@ impl App {
             return;
         }
         let page = self.page;
+        let right = m.kind == MouseEventKind::Down(MouseButton::Right);
         match self.tabs.get_mut(self.active) {
             Some(Tab::File(d)) => {
                 if wheel != 0 {
                     d.wheel(wheel * 3, page);
                 } else if left {
                     d.click(cx, cy);
+                } else if right {
+                    self.clip = Some(false);
                 }
             }
             Some(Tab::Term(t)) => {
                 // Programa que pediu o mouse (vim, htop...) recebe o evento.
                 if let Some(bytes) = t.mouse(m.kind, cx, cy) {
                     t.write(&bytes);
+                } else if right {
+                    // Botão direito cola, como nos terminais do sistema.
+                    self.clip = Some(false);
                 } else if wheel != 0 && t.parser.screen().alternate_screen() {
                     t.write(if wheel > 0 { b"\x1b[A\x1b[A\x1b[A" } else { b"\x1b[B\x1b[B\x1b[B" });
                 } else if wheel != 0 {
@@ -740,6 +784,12 @@ impl App {
     }
 
     fn on_paste(&mut self, s: &str) {
+        if matches!(self.mode, Mode::Normal) && self.focus == Focus::Main && self.show_home() {
+            if self.home_typing {
+                self.home_query.push_str(s.lines().next().unwrap_or(""));
+            }
+            return;
+        }
         match &mut self.mode {
             Mode::Form(form) => {
                 form.fields[form.focus].value.push_str(s.lines().next().unwrap_or(""));
@@ -1210,11 +1260,28 @@ impl App {
                 self.mode = Mode::Plugins(plugins::list(), 0);
                 return;
             }
-            KeyCode::Enter => {
+            // Enter instala o que falta e já leva aos comandos da extensão.
+            KeyCode::Enter | KeyCode::Char('a') => {
                 if let Some(item) = items.get(sel) {
-                    self.msg = plugins::store_install(item).unwrap_or_else(|e| e);
-                    self.langs = syntax::load();
-                    items = plugins::store();
+                    let name = item.name.clone();
+                    let mut ready = item.installed;
+                    if !ready || k.code != KeyCode::Enter {
+                        let done = plugins::store_install(item);
+                        ready = done.is_ok() && k.code == KeyCode::Enter;
+                        self.msg = done.unwrap_or_else(|e| e);
+                        self.langs = syntax::load();
+                        items = plugins::store();
+                    }
+                    if ready {
+                        let cmds: Vec<ExtCommand> = plugins::commands().into_iter().filter(|c| c.ext == name).collect();
+                        if cmds.is_empty() {
+                            self.msg = format!("{name} está instalada, mas não tem comandos: funciona pelo terminal e pelas skills");
+                        } else {
+                            self.msg = format!("{name}: escolha o que fazer. Depois, Ctrl-A k abre esta lista");
+                            self.mode = Mode::Commands(cmds, 0);
+                            return;
+                        }
+                    }
                 }
             }
             _ => {}
@@ -1529,11 +1596,19 @@ impl App {
                     Tab::Term(t) if t.color > 0 => TAB_COLORS.get(t.color as usize - 1).copied(),
                     _ => None,
                 };
+                // Terminal é amarelo, arquivo é cinza; a aba ativa é a mais clara.
+                let term = matches!(&self.tabs[i], Tab::Term(_));
+                let (on, off) = match (term, self.pixels) {
+                    (true, true) => (Color::Rgb(0xf2, 0xc9, 0x4c), Color::Rgb(0x8f, 0x78, 0x2e)),
+                    (true, false) => (Color::Indexed(220), Color::Indexed(136)),
+                    (false, true) => (Color::Rgb(0xc3, 0xc7, 0xd0), Color::Rgb(0x6c, 0x71, 0x7c)),
+                    (false, false) => (Color::Indexed(250), Color::Indexed(243)),
+                };
                 let st = match (i == self.active && !self.home, color) {
                     (true, Some(c)) => Style::default().fg(Color::Black).bg(c).add_modifier(Modifier::BOLD),
-                    (true, None) => Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                    (true, None) => Style::default().fg(Color::Black).bg(on).add_modifier(Modifier::BOLD),
                     (false, Some(c)) => Style::default().fg(c),
-                    (false, None) => Style::default().add_modifier(Modifier::DIM),
+                    (false, None) => Style::default().fg(Color::Black).bg(off),
                 };
                 Span::styled(l.as_str(), st)
             })
@@ -1542,6 +1617,16 @@ impl App {
         spans.insert(0, Span::styled(HOME, Style::default().add_modifier(home)));
         spans.push(Span::raw(" + "));
         f.render_widget(Paragraph::new(Line::from(spans)), area);
+        // Só a janela alcança a área de transferência; no terminal, quem copia e cola é ele.
+        (self.copy_hit, self.paste_hit) = ((0, 0), (0, 0));
+        let end = area.x + area.width;
+        if self.pixels && x + 3 + 17 <= end {
+            let st = Style::default().bg(self.tones().1);
+            f.buffer_mut().set_string(end - 16, area.y, " copiar ", st);
+            f.buffer_mut().set_string(end - 7, area.y, " colar ", st);
+            self.copy_hit = (end - 16, end - 8);
+            self.paste_hit = (end - 7, end);
+        }
     }
 
     fn draw_tree(&mut self, buf: &mut Buffer, area: Rect) {
@@ -1613,7 +1698,11 @@ impl App {
                 format!(" leve {} · Ctrl-A ? ajuda", env!("CARGO_PKG_VERSION"))
             }
             _ if self.show_home() => {
-                " ↑↓ escolhe · Enter continua a conversa · r atualiza · Ctrl-A ? ajuda".into()
+                if self.home_typing {
+                    " Enter busca por palavras · Tab busca com IA · Esc limpa".into()
+                } else {
+                    " ↑↓ escolhe · Enter continua · / busca · a arquiva · d exclui · Ctrl-A ? ajuda".into()
+                }
             }
             _ => match self.tabs.get(self.active) {
                 Some(Tab::File(d)) if d.preview => {

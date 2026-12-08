@@ -181,6 +181,18 @@ impl Gui {
         modifiers.set(KeyModifiers::CONTROL, self.mods.control_key());
         modifiers.set(KeyModifiers::ALT, self.mods.alt_key());
         self.send(Event::Mouse(MouseEvent { kind, column: self.cell.0, row: self.cell.1, modifiers }));
+        // Botões "copiar" e "colar" e o botão direito: o pedido vem do editor.
+        match self.app.clip.take() {
+            Some(true) => {
+                self.copy();
+                self.redraw();
+            }
+            Some(false) if !self.paste() => {
+                self.app.msg = "não há texto copiado para colar".into();
+                self.redraw();
+            }
+            _ => {}
+        }
     }
 
     fn selected(&self, x: u16, y: u16) -> bool {
@@ -217,7 +229,10 @@ impl Gui {
         m.set(KeyModifiers::SHIFT, shift);
         let code = match &ev.logical_key {
             Key::Named(n) => match n {
-                NamedKey::Insert if shift => return self.paste(),
+                NamedKey::Insert if shift => {
+                    self.paste();
+                    return;
+                }
                 NamedKey::Enter => KeyCode::Enter,
                 NamedKey::Tab if shift => KeyCode::BackTab,
                 NamedKey::Tab => KeyCode::Tab,
@@ -251,14 +266,18 @@ impl Gui {
             Key::Character(s) if ctrl || alt => {
                 let Some(c) = s.chars().next() else { return };
                 let c = c.to_ascii_lowercase();
-                // Num formulário e numa aba de arquivo, Ctrl-V e Ctrl-C valem como em qualquer editor;
-                // no terminal eles pertencem ao programa, então lá é com Shift.
+                // Ctrl-V cola em todo lugar; sem texto copiado, o terminal recebe a tecla
+                // (é assim que o Claude cola imagem). Ctrl-C copia quando há seleção;
+                // sem seleção, no terminal, é do programa.
                 let file = matches!(self.app.mode, crate::Mode::Form(_))
                     || (self.app.focus == crate::Focus::Main
                         && matches!(self.app.tabs.get(self.app.active), Some(crate::Tab::File(_))));
                 match c {
-                    'v' if ctrl && (shift || file) => return self.paste(),
-                    'c' if ctrl && (shift || (file && self.sel.is_some())) => return self.copy(),
+                    'v' if ctrl && (self.paste() || shift || file) => return,
+                    'c' if ctrl && (shift || self.sel.is_some()) => {
+                        self.copy();
+                        return self.redraw();
+                    }
                     '=' | '+' if ctrl => return self.zoom_by(1.1),
                     '-' if ctrl => return self.zoom_by(1.0 / 1.1),
                     '0' if ctrl => return self.zoom_by(0.0),
@@ -289,20 +308,27 @@ impl Gui {
         self.fit();
     }
 
-    fn paste(&mut self) {
+    /// Cola o texto copiado; devolve se havia o que colar.
+    fn paste(&mut self) -> bool {
         let text = self.screen.as_mut().and_then(|s| s.clip.as_mut()?.get_contents().ok());
-        if let Some(t) = text.filter(|t| !t.is_empty()) {
-            self.send(Event::Paste(t));
+        match text.filter(|t| !t.is_empty()) {
+            Some(t) => {
+                self.send(Event::Paste(t));
+                true
+            }
+            None => false,
         }
     }
 
     fn copy(&mut self) {
         let text = self.selection_text();
         if text.is_empty() {
+            self.app.msg = "arraste o mouse sobre o texto para selecionar; ele é copiado ao soltar".into();
             return;
         }
         if let Some(c) = self.screen.as_mut().and_then(|s| s.clip.as_mut()) {
             let _ = c.set_contents(text);
+            self.app.msg = "copiado".into();
         }
     }
 
@@ -547,7 +573,8 @@ impl ApplicationHandler<Msg> for Gui {
                 };
                 if state == ElementState::Pressed {
                     self.pressed = Some(b);
-                    if b == MouseButton::Left {
+                    // Clique na barra de abas (onde fica o botão copiar) não desfaz a seleção.
+                    if b == MouseButton::Left && self.cell.1 > 0 {
                         // A seleção vale dentro da área em que começou (árvore ou aba).
                         let (x, y) = self.cell;
                         let inside = |r: Rect| x >= r.x && x < r.x + r.width && y >= r.y;

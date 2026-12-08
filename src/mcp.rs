@@ -94,6 +94,18 @@ fn tools() -> Value {
             &["cofre", "grupo", "nome", "valor"],
         ),
         tool(
+            "cofre_pedir_valor",
+            "Cadastra um segredo sem que o valor passe por você: abre na tela do leve um formulário para a pessoa digitar o valor de uma chave. Prefira esta ferramenta a cofre_definir_segredo sempre que o valor for uma senha, um token ou uma chave que a pessoa ainda não escreveu na conversa; nunca peça para ela colar o valor aqui.",
+            json!({ "cofre": text("Nome do cofre."), "grupo": text("Nome do grupo; é criado se não existir."), "nome": text("Nome da variável, como API_KEY.") }),
+            &["cofre", "grupo", "nome"],
+        ),
+        tool(
+            "cofre_rodar",
+            "Roda um comando de shell na pasta do projeto com os segredos de um grupo como variáveis de ambiente, e devolve a saída com os valores trocados por ***NOME***. É o jeito de usar uma chave sem recebê-la: escreva o comando com $NOME_DA_VARIAVEL. Roda sem teclado, por até 120 segundos. Não tente descobrir o valor.",
+            json!({ "cofre": text("Nome do cofre."), "grupo": text("Nome do grupo."), "comando": text("Comando de shell, usando os segredos como $NOME.") }),
+            &["cofre", "grupo", "comando"],
+        ),
+        tool(
             "cofre_usar_grupo",
             "Escolhe o grupo cujos segredos entram como variáveis de ambiente nas abas de terminal e do Claude abertas depois. Com grupo vazio, nenhuma aba nova recebe segredos.",
             json!({ "cofre": text("Nome do cofre."), "grupo": text("Nome do grupo, ou vazio para nenhum.") }),
@@ -108,6 +120,16 @@ fn tools() -> Value {
             }),
             &[],
         ),
+        tool(
+            "extensao_rodar",
+            "Roda um comando de uma extensão instalada no leve e devolve o que ele escreveu. É por aqui que se usam as extensões: salvar e listar links, anotar e buscar na memória do projeto, e o que mais estiver instalado. Os comandos de cada extensão aparecem em leve_estado, no campo comandos. Roda sem teclado: passe em argumentos tudo o que o comando perguntaria (para salvar um link, o endereço e depois o título).",
+            json!({
+                "extensao": text("Nome da extensão, como links."),
+                "comando": text("Título do comando, como aparece em leve_estado."),
+                "argumentos": { "type": "array", "items": { "type": "string" }, "description": "Argumentos do comando, um por item." },
+            }),
+            &["extensao", "comando"],
+        ),
     ])
 }
 
@@ -116,7 +138,7 @@ fn forward(tool: &str, args: &Value) -> (bool, String) {
     let closed = (false, "o leve não está aberto, ou esta aba não foi aberta por ele".to_owned());
     let Some(path) = std::env::var_os("LEVE_SOCK") else { return closed };
     let Ok(mut stream) = UnixStream::connect(path) else { return closed };
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(135)));
     if writeln!(stream, "{}", json!({ "tool": tool, "args": args })).is_err() {
         return closed;
     }
@@ -141,7 +163,7 @@ pub fn serve() {
                 "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "leve", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. Valores de segredos nunca são mostrados; para usá-los num comando, escolha o grupo com cofre_usar_grupo e abra uma aba nova.",
+                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. As extensões instaladas (links, memória...) se usam com extensao_rodar. Valores de segredos nunca são mostrados. Quando o projeto precisar de uma chave ou senha (uma variável de .env, um token), não peça o valor na conversa: cadastre com cofre_pedir_valor, que a pessoa digita na tela, e use com cofre_rodar, que roda o comando com os segredos no ambiente e devolve a saída sem os valores.",
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
@@ -203,7 +225,7 @@ fn answer(stream: UnixStream, tx: &Sender<Msg>) {
     if tx.send(Msg::Ctl(tool, req["args"].clone(), reply)).is_err() {
         return;
     }
-    let (ok, text) = match wait.recv_timeout(Duration::from_secs(25)) {
+    let (ok, text) = match wait.recv_timeout(Duration::from_secs(130)) {
         Ok(Ok(text)) => (true, text),
         Ok(Err(text)) => (false, text),
         Err(_) => (false, "o leve não respondeu a tempo".into()),
@@ -211,7 +233,104 @@ fn answer(stream: UnixStream, tx: &Sender<Msg>) {
     let _ = writeln!(out, "{}", json!({ "ok": ok, "text": text }));
 }
 
+/// Roda um comando sem teclado e devolve o que ele escreveu.
+fn run_sh(
+    script: &str,
+    args: &[String],
+    env: &[(String, String)],
+    root: &std::path::Path,
+    limit: u64,
+) -> Result<String, String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(format!("{{ {script}\n}} 2>&1"))
+        .arg("sh")
+        .args(args)
+        .current_dir(root)
+        .env("LEVE_ROOT", root)
+        .envs(env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    let mut pipe = child.stdout.take().ok_or("sem saída")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = pipe.read_to_end(&mut out);
+        let _ = tx.send(out);
+    });
+    let Ok(out) = rx.recv_timeout(Duration::from_secs(limit)) else {
+        let _ = child.kill();
+        return Err(format!("o comando passou de {limit} segundos e foi interrompido"));
+    };
+    let ok = child.wait().is_ok_and(|s| s.success());
+    let text: String = String::from_utf8_lossy(&out).trim().chars().take(8000).collect();
+    match (ok, text.is_empty()) {
+        (true, true) => Ok("feito (o comando não escreveu nada)".into()),
+        (true, false) => Ok(text),
+        (false, true) => Err("o comando falhou sem dizer por quê".into()),
+        (false, false) => Err(text),
+    }
+}
+
 impl App {
+    /// Responde a uma chamada do MCP. Comando de extensão pode demorar: roda fora do laço da tela.
+    pub(crate) fn ctl_reply(&mut self, tool: &str, a: &Value, reply: Sender<Result<String, String>>) {
+        let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        if tool == "cofre_rodar" {
+            let (name, group, script) = (s("cofre"), s("grupo"), s("comando"));
+            let env = match self.vaults.get(&name) {
+                None => Err(format!("o cofre {name} não está aberto; use cofre_pedir_senha")),
+                Some(v) if !v.groups.contains_key(&group) => Err(format!("o cofre {name} não tem o grupo {group}")),
+                Some(_) if script.is_empty() => Err("diga o comando".to_owned()),
+                Some(v) => Ok(v.env(&group)),
+            };
+            let env = match env {
+                Ok(env) => env,
+                Err(e) => {
+                    let _ = reply.send(Err(e));
+                    return;
+                }
+            };
+            let root = self.root.clone();
+            std::thread::spawn(move || {
+                // O que o comando escrever volta sem os valores: no lugar vai o nome do segredo.
+                let mut hidden: Vec<&(String, String)> = env.iter().filter(|(_, v)| !v.is_empty()).collect();
+                hidden.sort_by_key(|(_, v)| std::cmp::Reverse(v.len()));
+                let clean = |mut text: String| {
+                    for (k, v) in &hidden {
+                        text = text.replace(v.as_str(), &format!("***{k}***"));
+                    }
+                    text
+                };
+                let _ = reply.send(run_sh(&script, &[], &env, &root, 120).map(clean).map_err(clean));
+            });
+            return;
+        }
+        if tool != "extensao_rodar" {
+            let _ = reply.send(self.ctl(tool, a));
+            return;
+        }
+        let (ext, title) = (s("extensao"), s("comando"));
+        let Some(cmd) = plugins::commands().into_iter().find(|c| c.ext == ext && c.title == title) else {
+            let _ = reply.send(Err(format!("a extensão {ext} não tem o comando \"{title}\"; veja os comandos em leve_estado")));
+            return;
+        };
+        let args: Vec<String> = a
+            .get("argumentos")
+            .and_then(Value::as_array)
+            .map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect())
+            .unwrap_or_default();
+        let root = self.root.clone();
+        std::thread::spawn(move || {
+            let env = [("LEVE_FILE".to_owned(), String::new()), ("LEVE_EXT_DIR".to_owned(), cmd.dir.to_string_lossy().into_owned())];
+            let _ = reply.send(run_sh(&format!("{} \"$@\"", cmd.run), &args, &env, &root, 20));
+        });
+    }
+
     /// Atende uma ferramenta do MCP interno.
     pub(crate) fn ctl(&mut self, tool: &str, a: &Value) -> Result<String, String> {
         let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
@@ -263,6 +382,19 @@ impl App {
                 }
                 self.ask(Prompt::Unlock(name.clone(), false), String::new());
                 Ok(format!("pedi a senha do cofre {name} na tela; espere a pessoa digitar e confira com leve_estado"))
+            }
+            "cofre_pedir_valor" => {
+                let (name, group, key) = (s("cofre"), s("grupo"), s("nome"));
+                vault::valid_name(&group)?;
+                vault::valid_key(&key)?;
+                if !self.vaults.contains_key(&name) {
+                    return Err(format!("o cofre {name} não está aberto; use cofre_pedir_senha"));
+                }
+                if typing {
+                    return busy();
+                }
+                self.ask(Prompt::SecretValue(name.clone(), group.clone(), key.clone()), String::new());
+                Ok(format!("pedi na tela o valor de {key} ({name}/{group}); a pessoa digita e você não o recebe. Confira com leve_estado se o segredo já existe antes de usá-lo"))
             }
             "cofre_criar_grupo" | "cofre_definir_segredo" => {
                 let (name, group) = (s("cofre"), s("grupo"));
@@ -370,6 +502,10 @@ impl App {
             .map(|i| json!({ "extensao": i.name, "descricao": i.desc, "instalada": i.installed }))
             .collect();
         let installed: Vec<String> = plugins::list().into_iter().map(|p| p.name).collect();
+        let commands: Vec<Value> = plugins::commands()
+            .iter()
+            .map(|c| json!({ "extensao": c.ext, "comando": c.title }))
+            .collect();
         json!({
             "versao": env!("CARGO_PKG_VERSION"),
             "projeto": self.root,
@@ -377,6 +513,7 @@ impl App {
             "cofres": vaults,
             "grupo_em_uso": self.pick.as_ref().map(|(v, g)| format!("{v}/{g}")),
             "extensoes_instaladas": installed,
+            "comandos": commands,
             "loja": store,
         })
         .to_string()

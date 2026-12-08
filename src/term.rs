@@ -17,7 +17,8 @@ pub enum Msg {
     /// Chamada do MCP interno: ferramenta, argumentos e por onde vai a resposta.
     Ctl(String, serde_json::Value, Sender<Result<String, String>>),
     /// Lista nova das conversas recentes do Claude, para a tela inicial.
-    Sessions(Vec<crate::sessions::Session>),
+    /// A segunda parte diz a que pedido (busca, arquivadas) a lista responde.
+    Sessions(Vec<crate::sessions::Session>, String),
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]

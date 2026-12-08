@@ -71,7 +71,7 @@ leve ~/projeto    # outra pasta
 leve --janela     # abre a janela própria
 ```
 
-Na janela: arrastar o mouse seleciona e já copia; Ctrl-Shift-V cola (numa aba de arquivo, Ctrl-V também); Ctrl `+`, Ctrl `-` e Ctrl `0` mudam o tamanho da letra. Rodando dentro de outro terminal, a seleção de texto é a dele, segurando Shift.
+Na janela: arrastar o mouse seleciona e já copia (o rodapé avisa "copiado"); Ctrl-V, o botão direito ou o botão "colar" no canto da barra de abas colam. Sem texto copiado, Ctrl-V vai para o programa do terminal, que é como o Claude cola imagem. Ctrl-C copia quando há texto selecionado. As abas de terminal são amarelas e as de arquivo, cinza. Ctrl `+`, Ctrl `-` e Ctrl `0` mudam o tamanho da letra. Rodando dentro de outro terminal, a seleção de texto é a dele, segurando Shift.
 
 A barra de baixo mostra a versão do leve e quanta memória ele está usando (Ctrl-A `?` também mostra a versão). Numa aba do Claude, ela mostra o comando para continuar a mesma conversa fora do leve (`claude --resume <código>`).
 
@@ -128,6 +128,18 @@ O resumo é feito pelo próprio Claude Code, em segundo plano (`claude -p` com o
 
 Conversas disparadas por programa (`claude -p`, como as rotinas agendadas) não aparecem.
 
+### Buscar, arquivar e excluir conversas
+
+O campo de busca (clique nele, ou `/`) procura em todas as conversas do Claude Code, não só nas recentes:
+
+- **buscar** (Enter) acha por palavras, no texto inteiro de cada conversa. O índice é do próprio leve, em Rust: ignora acento e maiúscula, aceita o começo da palavra (`instal` acha "instalação"), dá mais peso a palavra rara e ao título, e só mostra conversas com todas as palavras (se nenhuma tiver todas, as que têm alguma). A primeira busca lê todas as conversas e pode levar alguns segundos; as seguintes são imediatas.
+- **buscar com IA** (Tab) é para quando você lembra do assunto e não das palavras: o leve separa as conversas mais parecidas e o Claude escolhe, pelo título e pelo resumo, as que atendem ao pedido. Leva alguns segundos e usa a sua conta do Claude Code.
+
+Esc limpa a busca. Na conversa escolhida aparecem dois botões:
+
+- **arquivar** (`a`) tira a conversa da tela inicial sem mexer nela. "ver as arquivadas" (`v`) mostra essas conversas, e lá o botão vira "desarquivar".
+- **excluir** (`d`, duas vezes) tira a conversa do Claude Code: o arquivo dela vai para `~/.local/state/leve/lixeira/`, de onde dá para devolver à mão. O leve não esvazia essa pasta.
+
 ## Cofre de segredos
 
 Um cofre guarda senhas, chaves de API e outros segredos em um arquivo cifrado, em `~/.config/leve/cofres/<nome>.cofre`. Dentro dele os segredos ficam em **grupos** (por exemplo `producao` e `testes`), e cada segredo é uma variável: `API_KEY`, `DATABASE_URL`.
@@ -141,6 +153,8 @@ Ctrl-A `l` abre os cofres. São três painéis, um dentro do outro, e o título 
 | Segredos do grupo | Novo segredo · Trocar o valor · Mostrar ou esconder os valores · Apagar · Voltar |
 
 Criar um cofre, um grupo ou um segredo abre um formulário: Tab ou um clique muda de campo, Enter ou o botão Confirmar grava, e um erro aparece no próprio formulário, sem perder o que foi digitado. Campos de senha e de valor ficam escondidos, com um botão para mostrar. Apagar pede o botão (ou `d`) duas vezes.
+
+Senha esquecida não tem recuperação, como num KeePass: a senha não fica gravada em lugar nenhum. O formulário de senha tem o botão "Esqueci a senha", que só redefine: apaga tudo o que está naquele cofre e cria um vazio com a senha nova. Para confirmar, é preciso digitar o nome do cofre.
 
 "Usar nas abas" marca o grupo com ●: é ele que entra como variáveis de ambiente.
 
@@ -164,8 +178,13 @@ Cada aba do Claude Code aberta pelo leve sobe com um servidor MCP do próprio le
 | `cofre_pedir_senha` | abre na tela o formulário de senha de um cofre trancado, para você digitar |
 | `cofre_criar_grupo` | cria um grupo num cofre aberto |
 | `cofre_definir_segredo` | grava um segredo; só troca um que já existe se for pedido |
+| `cofre_pedir_valor` | abre na tela o formulário do valor de uma chave: você digita, o agente não recebe |
+| `cofre_rodar` | roda um comando com os segredos de um grupo no ambiente e devolve a saída sem os valores |
 | `cofre_usar_grupo` | escolhe o grupo que as abas novas recebem |
 | `loja_instalar` | instala uma extensão da loja, ou um repositório do GitHub |
+| `extensao_rodar` | roda um comando de uma extensão instalada (salvar um link, por exemplo) e devolve a saída |
+
+Assim dá para trabalhar com chaves sem que elas passem pelo modelo: ao abrir um projeto que precisa de uma variável (um `.env`, um token), o agente cadastra o nome com `cofre_pedir_valor`, você digita o valor na tela, e ele usa com `cofre_rodar`, escrevendo o comando com `$NOME`. Na saída que volta para ele, cada valor aparece como `***NOME***`. Essa troca cobre o valor escrito tal como é; um comando que o transforme (em base64, por exemplo) escaparia dela, e o Claude Code pede a sua permissão a cada comando justamente para você ver o que vai rodar. Para o agente não alcançar os valores por outro caminho, não deixe um grupo "em uso" nas abas do Claude: o que entra como variável de ambiente da aba, o agente consegue ler.
 
 O que o agente não faz por essas ferramentas: ler o valor de um segredo, digitar a senha de um cofre, apagar cofre, grupo, segredo ou extensão. Um agente só alcança os segredos como qualquer programa da aba: pelas variáveis de ambiente do grupo em uso.
 
@@ -251,7 +270,7 @@ Um plugin ou extensão é código de terceiros rodando nos seus terminais e no C
 
 Ctrl-A `j` (ou o botão "loja" da tela inicial) abre a loja: as extensões que ficam na pasta [`loja/`](loja) deste repositório. Na primeira vez o leve baixa o catálogo com o git, numa aba à vista; depois é só abrir a loja de novo.
 
-O botão "Instalar ou atualizar" (Enter) instala a extensão selecionada, ou troca pela versão do catálogo se ela já veio da loja. "Atualizar o catálogo" (`u`) baixa a lista de novo. "Instalados" (`i`) leva ao painel de plugins, onde se remove (`d` duas vezes).
+O botão "Instalar e usar" (Enter, ou dois cliques na extensão) instala a extensão e abre os comandos dela; numa já instalada, só abre os comandos. Depois eles ficam no botão "comandos" da tela inicial e em Ctrl-A `k`. "Atualizar esta" (`a`) troca pela versão do catálogo. "Atualizar o catálogo" (`u`) baixa a lista de novo. "Instalados" (`i`) leva ao painel de plugins, onde se remove (`d` duas vezes).
 
 "Instalar do GitHub" (`g`) abre um formulário: cole o endereço de qualquer repositório do GitHub (a página, `github.com/dono/repo` ou só `dono/repo`) e ele é clonado numa aba, à vista, e entra no ambiente como qualquer plugin.
 

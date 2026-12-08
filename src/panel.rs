@@ -38,6 +38,8 @@ pub enum Hit {
     Confirm,
     Cancel,
     Reveal,
+    /// "Esqueci a senha", no formulário de abrir o cofre.
+    Forgot,
 }
 
 impl Form {
@@ -79,6 +81,11 @@ impl Form {
                 "A senha não é gravada. O cofre fica aberto até você fechar o leve.",
                 vec![("Senha do cofre", true)],
             ),
+            Prompt::ResetVault(v) => (
+                format!("Redefinir o cofre {v}"),
+                "Sem a senha não há como recuperar os segredos. Redefinir APAGA tudo o que está neste cofre e cria um vazio, com a senha nova.",
+                vec![("Para confirmar, digite o nome do cofre", false), ("Senha nova (mínimo 8 caracteres)", true), ("Repita a senha", true)],
+            ),
             Prompt::NewVault => (
                 "Novo cofre".into(),
                 "Os segredos ficam cifrados com esta senha, só neste computador. Senha esquecida não tem recuperação.",
@@ -94,7 +101,11 @@ impl Form {
                 "O nome vira a variável de ambiente das abas que usam este grupo.",
                 vec![("Nome da variável (ex.: API_KEY)", false), ("Valor", true)],
             ),
-            Prompt::SecretValue(_, _, k) => (format!("Trocar o valor de {k}"), "", vec![("Valor novo", true)]),
+            Prompt::SecretValue(v, g, k) => (
+                format!("Valor de {k} em {v}/{g}"),
+                "Fica cifrado no cofre. Um agente que usa este segredo nunca recebe o valor.",
+                vec![("Valor", true)],
+            ),
         };
         let mut fields: Vec<Field> = labels
             .into_iter()
@@ -163,6 +174,11 @@ impl App {
             Hit::Confirm => return self.submit(form),
             Hit::Field(i) => form.focus = i,
             Hit::Reveal => form.reveal = !form.reveal,
+            Hit::Forgot => {
+                if let Prompt::Unlock(name, _) = &form.ask {
+                    return self.ask(Prompt::ResetVault(name.clone()), String::new());
+                }
+            }
         }
         self.mode = Mode::Form(form);
     }
@@ -216,6 +232,28 @@ impl App {
                 if *list {
                     self.open_groups(name.clone(), 0);
                 }
+                return Ok(());
+            }
+            Prompt::ResetVault(name) => {
+                if first.trim() != name {
+                    return Err(format!("digite {name} no primeiro campo para confirmar"));
+                }
+                if v[1] != v[2] {
+                    return Err("as duas senhas não são iguais".into());
+                }
+                // Confere a senha nova antes de apagar: não pode sobrar a pessoa sem cofre nenhum.
+                if v[1].chars().count() < vault::MIN_PASSWORD {
+                    return Err(format!("a senha precisa de pelo menos {} caracteres", vault::MIN_PASSWORD));
+                }
+                vault::remove(name)?;
+                self.vaults.remove(name);
+                if self.pick.as_ref().is_some_and(|(v, _)| v == name) {
+                    self.pick = None;
+                }
+                let created = vault::create(name, &v[1])?;
+                self.vaults.insert(name.clone(), created);
+                self.open_groups(name.clone(), 0);
+                self.msg = "cofre redefinido: está vazio, com a senha nova".into();
                 return Ok(());
             }
             Prompt::NewVault => {
@@ -414,7 +452,7 @@ impl App {
             Mode::Commands(items, sel) => {
                 let panel = Panel {
                     title: "Comandos das extensões".into(),
-                    hint: "Cada comando roda numa aba de terminal, à vista.".into(),
+                    hint: "O que as extensões instaladas fazem. Clique duas vezes para rodar numa aba.".into(),
                     empty: "Nenhuma extensão com comandos.\nA loja (Ctrl-A j) tem extensões prontas.".into(),
                     rows: items.iter().map(|c| (c.title.clone(), format!("extensão {}", c.ext), false)).collect(),
                     buttons: vec![("Rodar", ENTER), close],
@@ -451,11 +489,12 @@ impl App {
                     .collect();
                 let panel = Panel {
                     title: "Loja de extensões".into(),
-                    hint: "● instalada   ○ disponível. Também dá para instalar qualquer repositório do GitHub.".into(),
+                    hint: "● instalada   ○ disponível. Clique duas vezes numa extensão para instalar e usar.".into(),
                     empty: "O catálogo está vazio.\nUse o botão Atualizar o catálogo.".into(),
                     rows,
                     buttons: vec![
-                        ("Instalar ou atualizar", ENTER),
+                        ("Instalar e usar", ENTER),
+                        ("Atualizar esta", key('a')),
                         ("Instalar do GitHub", key('g')),
                         ("Atualizar o catálogo", key('u')),
                         ("Instalados", key('i')),
@@ -637,6 +676,9 @@ impl App {
         if masked {
             buttons.push((if form.reveal { "Esconder o que digitei" } else { "Mostrar o que digitei" }.into(), String::new()));
         }
+        if matches!(form.ask, Prompt::Unlock(..)) {
+            buttons.push(("Esqueci a senha".into(), String::new()));
+        }
         self.chip_hits.clear();
         let blines = self.draw_buttons(f, Rect::new(0, 0, inner_w, 0), &buttons, false);
         let gap = u16::from(!hint.is_empty());
@@ -685,7 +727,7 @@ impl App {
         }
         buf.set_stringn(x, y, &form.error, inner_w as usize, Style::default().fg(Color::Red));
         self.draw_buttons(f, Rect::new(x, y + 1, inner_w, blines), &buttons, true);
-        let hits = [Hit::Confirm, Hit::Cancel, Hit::Reveal];
+        let hits = [Hit::Confirm, Hit::Cancel, Hit::Reveal, Hit::Forgot];
         self.form_hits.extend(self.chip_hits.iter().map(|(r, i)| (*r, hits[*i])));
         self.panel_rect = area;
         cursor

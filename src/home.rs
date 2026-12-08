@@ -6,7 +6,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
 
-use crate::sessions::{ago, Session};
+use crate::sessions::{ago, Ask, Session};
 use crate::term::{Kind, Term};
 use crate::{nav, App, Focus, Tab};
 
@@ -64,7 +64,7 @@ impl App {
     pub(crate) fn go_home(&mut self) {
         self.home = true;
         self.focus = Focus::Main;
-        let _ = self.scan.send(());
+        let _ = self.scan.send(Ask::Scan);
     }
 
     /// Cores de (cartão, cartão escolhido, destaque, texto apagado). Na janela são
@@ -90,6 +90,7 @@ impl App {
     pub(crate) fn draw_home(&mut self, area: Rect, buf: &mut Buffer) {
         self.home_cards.clear();
         self.home_chips.clear();
+        self.home_acts.clear();
         if area.width < 24 || area.height < 8 {
             return;
         }
@@ -113,7 +114,7 @@ impl App {
             Some((v, g)) => format!("segredos: {v}/{g}"),
             None => "segredos: nenhum".into(),
         };
-        let chips = [('c', "+ Claude".to_owned()), ('t', "+ terminal".into()), ('w', "workspaces".into()), ('j', "loja".into()), ('l', secrets)];
+        let chips = [('c', "+ Claude".to_owned()), ('t', "+ terminal".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
         let mut cx = x;
         for (key, label) in chips {
             let text = format!(" {label} ");
@@ -127,12 +128,51 @@ impl App {
         }
         y += 2;
 
-        let label = match (self.loaded, self.sessions.is_empty()) {
-            (false, _) => "procurando conversas…",
+        // Campo de busca, com os dois jeitos de buscar ao lado.
+        let buttons = [('\n', " buscar "), ('i', " buscar com IA ")];
+        let bw: u16 = buttons.iter().map(|(_, t)| t.chars().count() as u16 + 1).sum();
+        let fw = w.saturating_sub(bw);
+        let field = Rect::new(x, y, fw, 1);
+        buf.set_style(field, Style::default().bg(if self.home_typing { card_sel } else { card }));
+        if self.home_query.is_empty() && !self.home_typing {
+            buf.set_stringn(x + 1, y, "buscar nas conversas: clique aqui ou tecle /", fw.saturating_sub(2) as usize, Style::default().fg(soft));
+        } else {
+            let room = fw.saturating_sub(3) as usize;
+            let skip = self.home_query.chars().count().saturating_sub(room);
+            let shown: String = self.home_query.chars().skip(skip).collect();
+            buf.set_string(x + 1, y, &shown, Style::default());
+            if self.home_typing {
+                let cx = x + 1 + shown.chars().count() as u16;
+                buf.set_string(cx, y, " ", Style::default().add_modifier(Modifier::REVERSED));
+            }
+        }
+        self.home_acts.push((field, '/'));
+        let mut bx = x + fw + 1;
+        for (act, text) in buttons {
+            let tw = text.chars().count() as u16;
+            buf.set_string(bx, y, text, Style::default().bg(card_sel));
+            self.home_acts.push((Rect::new(bx, y, tw, 1), act));
+            bx += tw + 1;
+        }
+        y += 2;
+
+        let searching = !self.home_query.is_empty() && !self.home_typing;
+        let label = match (self.loaded && !self.home_busy, self.sessions.is_empty()) {
+            (false, _) => "procurando…",
+            (true, true) if searching => "Nenhuma conversa encontrada. Tente outras palavras, ou buscar com IA.",
+            (true, true) if self.home_shelf => "Nenhuma conversa arquivada.",
             (true, true) => "Nenhuma conversa do Claude Code ainda. Ctrl-A c abre a primeira.",
+            (true, false) if searching => "conversas encontradas",
+            (true, false) if self.home_shelf => "conversas arquivadas",
             (true, false) => "conversas recentes",
         };
         buf.set_stringn(x, y, label, w as usize, Style::default().fg(soft));
+        let shelf = if self.home_shelf { " ver as recentes " } else { " ver as arquivadas " };
+        let sw = shelf.chars().count() as u16;
+        if sw + 30 < w {
+            buf.set_string(x + w - sw, y, shelf, Style::default().bg(card_sel));
+            self.home_acts.push((Rect::new(x + w - sw, y, sw, 1), 'v'));
+        }
         y += 2;
 
         let fit = ((bottom.saturating_sub(y) + 1) / (CARD_H + 1)).max(1) as usize;
@@ -164,6 +204,21 @@ impl App {
                 meta.push_str("  ·  resumindo…");
             }
             buf.set_stringn(x + 2, y + 1, meta, inner, Style::default().fg(accent));
+            // A conversa escolhida mostra o que dá para fazer com ela.
+            if selected && w > 50 {
+                let ask = self.home_del.as_deref() == Some(s.id.as_str());
+                let acts = [
+                    ('a', if self.home_shelf { " desarquivar " } else { " arquivar " }),
+                    ('d', if ask { " excluir mesmo? " } else { " excluir " }),
+                ];
+                let mut ax = x + w - 2 - acts.iter().map(|(_, t)| t.chars().count() as u16 + 1).sum::<u16>();
+                for (act, text) in acts {
+                    let tw = text.chars().count() as u16;
+                    buf.set_string(ax + 1, y + 1, text, Style::default().bg(card));
+                    self.home_acts.push((Rect::new(ax + 1, y + 1, tw, 1), act));
+                    ax += tw + 1;
+                }
+            }
             let body = if s.summary.is_empty() { format!("último pedido: {}", s.last) } else { s.summary.clone() };
             for (row, line) in wrap(&body, inner, 2).iter().enumerate() {
                 buf.set_stringn(x + 2, y + 2 + row as u16, line, inner, Style::default().fg(soft));
@@ -173,15 +228,89 @@ impl App {
         }
     }
 
+    /// Botões da tela inicial: busca, arquivadas e o que fazer com a conversa escolhida.
+    fn home_act(&mut self, act: char) {
+        let picked = self.sessions.get(self.home_sel).map(|s| (s.id.clone(), s.title.clone()));
+        if act != 'd' {
+            self.home_del = None;
+        }
+        match act {
+            '/' => self.home_typing = true,
+            '\n' | 'i' => {
+                self.home_typing = false;
+                let q = self.home_query.trim().to_owned();
+                if act == 'i' && q.is_empty() {
+                    self.msg = "escreva no campo de busca o que você procura".into();
+                    self.home_typing = true;
+                    return;
+                }
+                if act == 'i' {
+                    self.msg = "a IA está procurando; leva alguns segundos".into();
+                }
+                self.home_view = crate::sessions::view_key(self.home_shelf, act == 'i', &q);
+                let _ = self.scan.send(if act == 'i' { Ask::Smart(q) } else { Ask::Find(q) });
+                (self.home_busy, self.home_sel, self.home_top) = (true, 0, 0);
+            }
+            'v' => {
+                self.home_shelf = !self.home_shelf;
+                // Trocar de lista desfaz a busca: o campo e o pedido andam juntos.
+                self.home_query.clear();
+                self.home_view = crate::sessions::view_key(self.home_shelf, false, "");
+                let _ = self.scan.send(Ask::Find(String::new()));
+                let _ = self.scan.send(Ask::Archived(self.home_shelf));
+                (self.home_busy, self.home_sel, self.home_top) = (true, 0, 0);
+            }
+            'a' => {
+                let Some((id, _)) = picked else { return };
+                self.msg = if self.home_shelf { "conversa de volta às recentes" } else { "conversa arquivada: veja em \"ver as arquivadas\"" }.into();
+                let _ = self.scan.send(Ask::Archive(id, !self.home_shelf));
+            }
+            'd' => {
+                let Some((id, title)) = picked else { return };
+                if self.home_del.as_deref() == Some(id.as_str()) {
+                    self.home_del = None;
+                    self.msg = "conversa excluída (fica na lixeira do leve)".into();
+                    let _ = self.scan.send(Ask::Delete(id));
+                } else {
+                    self.msg = format!("excluir \"{title}\"? aperte d ou clique em excluir de novo");
+                    self.home_del = Some(id);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn home_key(&mut self, k: KeyEvent) {
+        if self.home_typing {
+            match k.code {
+                KeyCode::Char(c) if !k.modifiers.contains(KeyModifiers::CONTROL) => self.home_query.push(c),
+                KeyCode::Backspace => {
+                    self.home_query.pop();
+                }
+                KeyCode::Enter => self.home_act('\n'),
+                KeyCode::Tab => self.home_act('i'),
+                KeyCode::Down => self.home_typing = false,
+                KeyCode::Esc => {
+                    self.home_query.clear();
+                    self.home_act('\n');
+                }
+                _ => {}
+            }
+            return;
+        }
         match k.code {
-            _ if nav(&k, self.sessions.len(), &mut self.home_sel) => {}
+            _ if nav(&k, self.sessions.len(), &mut self.home_sel) => self.home_del = None,
             KeyCode::Enter => self.open_session(self.home_sel),
             KeyCode::Char('r') => {
-                let _ = self.scan.send(());
+                let _ = self.scan.send(Ask::Scan);
                 self.msg = "atualizando as conversas".into();
             }
+            KeyCode::Char(c @ ('/' | 'a' | 'd' | 'v' | 'i')) => self.home_act(c),
             KeyCode::Tab if self.sidebar => self.focus = Focus::Tree,
+            KeyCode::Esc if !self.home_query.is_empty() => {
+                self.home_query.clear();
+                self.home_act('\n');
+            }
             KeyCode::Esc if !self.tabs.is_empty() => self.home = false,
             _ => {}
         }
@@ -196,9 +325,17 @@ impl App {
             if left {
                 self.leader(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
             }
-        } else if let Some(&(_, i)) = self.home_cards.iter().find(|(r, _)| inside(r)) {
-            self.home_sel = i;
+        } else if let Some(&(_, act)) = self.home_acts.iter().find(|(r, _)| inside(r)) {
             if left {
+                self.home_act(act);
+            }
+        } else if let Some(&(_, i)) = self.home_cards.iter().find(|(r, _)| inside(r)) {
+            // Passar o mouse escolhe a conversa e mostra os botões dela; o clique abre.
+            if self.home_sel != i {
+                (self.home_sel, self.home_del) = (i, None);
+            }
+            if left {
+                self.home_typing = false;
                 self.open_session(i);
             }
         }
