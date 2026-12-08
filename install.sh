@@ -1,8 +1,8 @@
 #!/bin/sh
-# Instala o leve: curl -fsSL https://raw.githubusercontent.com/joset1ag0/leve-code/main/install.sh | sh
+# Instala o leve: curl -fsSL https://raw.githubusercontent.com/joset1ag0/Leve-Code/main/install.sh | sh
 set -eu
 
-REPO=joset1ag0/leve-code
+REPO=joset1ag0/Leve-Code
 RAW="https://raw.githubusercontent.com/$REPO/main"
 BIN="${LEVE_BIN_DIR:-$HOME/.local/bin}"
 os=$(uname -s)

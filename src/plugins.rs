@@ -267,7 +267,7 @@ pub fn remove(p: &Plugin) -> Result<(), String> {
 }
 
 /// Repositório da loja: as extensões ficam cada uma numa pasta dentro de `loja/`.
-const STORE_URL: &str = "https://github.com/joset1ag0/leve-code.git";
+const STORE_URL: &str = "https://github.com/joset1ag0/Leve-Code.git";
 /// Marca deixada na extensão instalada pela loja, para a loja poder atualizá-la.
 const STORE_MARK: &str = ".loja";
 

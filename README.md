@@ -6,9 +6,9 @@ Editor de código leve e rápido, feito em Rust, com Claude Code embutido: termi
 
 **Apoie o projeto:** o leve é mantido por uma pessoa só. Quem quiser contribuir pode mandar um Pix para a chave aleatória `5c8b899b-0acb-46af-8da4-82e2e34fdfbd` ([mais sobre apoiar](#apoie-o-projeto)).
 
-*leve code is a lightweight code editor and terminal written in Rust, with Claude Code built in: AI assistant with memory, secrets vault and MCP server in a single 5 MB binary. Interface and docs in Brazilian Portuguese.*
+*leve code is a lightweight code editor and terminal written in Rust, with Claude Code built in: AI assistant with memory, secrets vault and MCP server in a single binary under 6 MB. Interface and docs in Brazilian Portuguese.*
 
-Um binário único de cerca de 5 MB, com janela própria, que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
+Um binário único de menos de 6 MB, com janela própria, que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
 
 ```
  1:README.md  2:build  3:claude 1
@@ -40,7 +40,7 @@ Um binário único de cerca de 5 MB, com janela própria, que junta árvore de p
 ## Instalar
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/joset1ag0/leve-code/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/joset1ag0/Leve-Code/main/install.sh | sh
 ```
 
 Em Linux x86_64 o instalador baixa o binário pronto para `~/.local/bin/leve` (precisa de glibc 2.31 ou mais nova, ou seja, Ubuntu 20.04, Debian 11 e posteriores). Em outros sistemas ele compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado. No Linux ele também põe o ícone no menu de aplicativos e na área de trabalho.
@@ -50,13 +50,13 @@ Em Linux x86_64 o instalador baixa o binário pronto para `~/.local/bin/leve` (p
 Precisa do [Rust](https://rustup.rs).
 
 ```bash
-git clone https://github.com/joset1ag0/leve-code.git
-cd leve-code
+git clone https://github.com/joset1ag0/Leve-Code.git
+cd Leve-Code
 cargo build --release
 cp target/release/leve ~/.local/bin/
 ```
 
-Para servidores sem tela há um binário estático, só de terminal (cerca de 2 MB), que roda em qualquer Linux da mesma arquitetura. Ele está em cada versão publicada como `leve-x86_64-linux-terminal`, ou compile:
+Para servidores sem tela há um binário estático, só de terminal (cerca de 2,4 MB), que roda em qualquer Linux da mesma arquitetura. Ele está em cada versão publicada como `leve-x86_64-linux-terminal`, ou compile:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
