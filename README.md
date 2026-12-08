@@ -69,7 +69,7 @@ leve --janela     # abre a janela própria
 
 Na janela: arrastar o mouse seleciona e já copia; Ctrl-Shift-V cola (numa aba de arquivo, Ctrl-V também); Ctrl `+`, Ctrl `-` e Ctrl `0` mudam o tamanho da letra. Rodando dentro de outro terminal, a seleção de texto é a dele, segurando Shift.
 
-A barra de baixo mostra quanta memória o leve está usando, e Ctrl-A `?` mostra a versão.
+A barra de baixo mostra quanta memória o leve está usando, e Ctrl-A `?` mostra a versão. Numa aba do Claude, ela mostra o comando para continuar a mesma conversa fora do leve (`claude --resume <código>`).
 
 ```bash
 leve            # abre na pasta atual

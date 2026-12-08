@@ -1374,6 +1374,10 @@ impl App {
                     if d.readonly { " · somente leitura" } else { "" }
                 ),
                 Some(Tab::Image(i)) => format!(" imagem {} x {}", i.size().0, i.size().1),
+                // O código serve para continuar a mesma conversa fora do leve.
+                Some(Tab::Term(Term { kind: Kind::Claude, claude_id: Some(id), .. })) => {
+                    format!(" continuar esta conversa: claude --resume {id}")
+                }
                 _ => " Ctrl-A ? ajuda".into(),
             },
         };
