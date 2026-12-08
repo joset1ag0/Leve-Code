@@ -1,0 +1,17 @@
+name: ci
+
+# Em cada pull request: o leve tem de compilar nos três sistemas para os quais há binário.
+on:
+  pull_request:
+
+jobs:
+  compilar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo build --release --locked
+      - run: cargo test --release --locked
