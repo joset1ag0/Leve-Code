@@ -631,6 +631,7 @@ impl App {
         }
         let argv = ["sh", "-c", c.run.as_str()].map(String::from).to_vec();
         let mut t = self.cmd_term(c.title.clone(), argv, self.root.clone());
+        t.secrets = self.pick.clone();
         t.env = vec![
             ("LEVE_ROOT".into(), self.root.to_string_lossy().into_owned()),
             ("LEVE_FILE".into(), self.context_file()),

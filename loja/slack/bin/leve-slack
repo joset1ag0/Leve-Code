@@ -1,0 +1,165 @@
+#!/bin/sh
+# leve-slack: lê as mensagens do Slack.
+#
+#   leve-slack quem                       confere o token e diz de quem ele é
+#   leve-slack [canais] [texto]           lista as conversas em que você está
+#   leve-slack ler [conversa] [quantas]   mostra as últimas mensagens (padrão: 20)
+#
+# O token vem da variável de ambiente SLACK_TOKEN. No leve, guarde-o no cofre
+# com esse nome e marque o grupo com "Usar nas abas". Só lê: não envia nada.
+set -eu
+
+USERS="${XDG_CACHE_HOME:-$HOME/.cache}/leve/slack-usuarios.tsv"
+TAB=$(printf '\t')
+
+fail() {
+    echo "leve-slack: $1" >&2
+    exit 1
+}
+
+# call <método> [campo=valor ...]: chama a API do Slack e escreve o JSON da resposta.
+# O token vai pela entrada do curl, para não aparecer na lista de processos.
+call() {
+    method=$1
+    shift
+    n=$#
+    while [ "$n" -gt 0 ]; do
+        set -- "$@" --data-urlencode "$1"
+        shift
+        n=$((n - 1))
+    done
+    out=$(printf 'header = "Authorization: Bearer %s"\n' "$SLACK_TOKEN" |
+        curl -sS -G --max-time 30 -K - "$@" "https://slack.com/api/$method") ||
+        fail "não consegui falar com o Slack"
+    if printf '%s' "$out" | jq -e '.ok' > /dev/null 2>&1; then
+        printf '%s' "$out"
+        return
+    fi
+    err=$(printf '%s' "$out" | jq -r '.error // "resposta inesperada"' 2> /dev/null) || err="resposta inesperada"
+    case "$err" in
+        missing_scope)
+            fail "o token não tem a permissão $(printf '%s' "$out" | jq -r '.needed // "necessária"'); acrescente-a no app do Slack e reinstale o app" ;;
+        invalid_auth | not_authed | token_revoked | token_expired | account_inactive)
+            fail "o Slack recusou o token ($err); confira o valor de SLACK_TOKEN no cofre" ;;
+        not_in_channel)
+            fail "o token não participa dessa conversa; com token de bot, convide o app para o canal" ;;
+        channel_not_found)
+            fail "o Slack não achou essa conversa" ;;
+        ratelimited)
+            fail "o Slack pediu para esperar; tente de novo daqui a um minuto" ;;
+        *)
+            fail "o Slack respondeu: $err" ;;
+    esac
+}
+
+# Nome de uma pessoa pelo código dela; o que já foi visto fica guardado.
+name_of() {
+    name=$(awk -F '\t' -v id="$1" '$1 == id { print $2; exit }' "$USERS")
+    if [ -z "$name" ]; then
+        r=$(call users.info "user=$1")
+        name=$(printf '%s' "$r" |
+            jq -r '.user | (.profile.display_name | select(. != "")) // .real_name // .name | gsub("[\t\n]"; " ")')
+        printf '%s\t%s\n' "$1" "$name" >> "$USERS"
+    fi
+    printf '%s' "$name"
+}
+
+# Conversas em que o dono do token está, uma por linha: código, tipo (canal ou im) e nome.
+conversations() {
+    cursor=''
+    while :; do
+        r=$(call users.conversations types=public_channel,private_channel,mpim,im exclude_archived=true limit=200 "cursor=$cursor")
+        rows=$(printf '%s' "$r" |
+            jq -r '.channels[] | [.id, (if .is_im then "im" else "canal" end), (.name // .user)] | @tsv')
+        printf '%s\n' "$rows" | while IFS="$TAB" read -r id kind name; do
+            [ -n "$id" ] || continue
+            if [ "$kind" = im ]; then
+                name=$(name_of "$name")
+            fi
+            printf '%s\t%s\t%s\n' "$id" "$kind" "$name"
+        done
+        cursor=$(printf '%s' "$r" | jq -r '.response_metadata.next_cursor // ""')
+        [ -n "$cursor" ] || break
+    done
+}
+
+who() {
+    r=$(call auth.test)
+    printf '%s' "$r" | jq -r '"ligado ao Slack \(.team) como \(.user)"'
+}
+
+list() {
+    all=$(conversations)
+    [ -n "$all" ] || fail "o token não está em nenhuma conversa"
+    printf '%s\n' "$all" |
+        awk -F '\t' '{ print ($2 == "im" ? "@" : "#") $3 }' | sort | { grep -i -- "${1:-}" || true; }
+}
+
+read_messages() {
+    target="${1:-}"
+    count="${2:-20}"
+    if [ -z "$target" ]; then
+        list
+        printf 'Conversa: '
+        read -r target || true
+        [ -n "$target" ] || fail "diga a conversa (veja com: leve-slack canais)"
+    fi
+    case "$count" in
+        '' | *[!0-9]*) fail "a quantidade de mensagens tem de ser um número" ;;
+    esac
+    target=${target#[#@]}
+    if printf '%s' "$target" | grep -Eq '^[CDG][A-Z0-9]{8,}$'; then
+        id=$target
+    else
+        all=$(conversations)
+        id=$(printf '%s\n' "$all" |
+            awk -F '\t' -v n="$target" 'tolower($3) == tolower(n) { print $1; exit }')
+        [ -n "$id" ] || fail "não achei a conversa \"$target\" (veja com: leve-slack canais)"
+    fi
+    history=$(call conversations.history "channel=$id" "limit=$count")
+    ids=$(printf '%s' "$history" |
+        jq -r '[.messages[] | (.user // empty), ((.text // "") | scan("<@([A-Z0-9]+)") | .[0])] | unique | .[]')
+    for u in $ids; do
+        name_of "$u" > /dev/null
+    done
+    printf '%s' "$history" | jq -r --rawfile users "$USERS" '
+        ($users | split("\n") | map(split("\t") | select(length == 2) | {(.[0]): .[1]}) | add // {}) as $u
+        | if (.messages | length) == 0 then "nenhuma mensagem nessa conversa" else
+            .messages | reverse | .[]
+            | (.ts | tonumber | floor | strflocaltime("%d/%m %H:%M")) as $when
+            | ($u[.user // ""] // .username // .bot_profile.name // "app") as $who
+            | ((.text // "")
+                | gsub("<@(?<id>[A-Z0-9]+)(\\|[^>]*)?>"; "@" + ($u[.id] // .id))
+                | gsub("<#[A-Z0-9]+\\|(?<n>[^>]+)>"; "#" + .n)
+                | gsub("&lt;"; "<") | gsub("&gt;"; ">") | gsub("&amp;"; "&")
+                | gsub("\n"; "\n    ")) as $text
+            | (if .files then " [arquivo: " + ([.files[].name] | join(", ")) + "]" else "" end) as $files
+            | (if (.reply_count // 0) > 0 then " (\(.reply_count) respostas)" else "" end) as $replies
+            | "\($when)  \($who): \($text)\($files)\($replies)"
+          end'
+}
+
+case "${1:-}" in
+    -h | --help | help)
+        sed -n '2,9s/^# \{0,1\}//p' "$0"
+        exit 0 ;;
+esac
+
+command -v curl > /dev/null || fail "preciso do programa curl instalado"
+command -v jq > /dev/null || fail "preciso do programa jq instalado"
+[ -n "${SLACK_TOKEN:-}" ] ||
+    fail "falta o token: guarde-o no cofre do leve (Ctrl-A l) com o nome SLACK_TOKEN e marque o grupo com \"Usar nas abas\""
+case "$SLACK_TOKEN" in
+    *[!A-Za-z0-9._-]*) fail "o valor de SLACK_TOKEN não parece um token do Slack" ;;
+esac
+mkdir -p "$(dirname "$USERS")"
+touch "$USERS"
+
+cmd="${1:-canais}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    quem) who ;;
+    canais | list | ls) list "$@" ;;
+    ler | read) read_messages "$@" ;;
+    *) fail "não conheço \"$cmd\" (veja: leve-slack --help)" ;;
+esac

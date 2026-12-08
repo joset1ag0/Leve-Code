@@ -46,6 +46,8 @@ O `run` roda com `sh -c`, numa aba de terminal nova, à vista do usuário, na pa
 | `LEVE_FILE` | arquivo da aba ativa, ou o selecionado na árvore; pode vir vazio |
 | `LEVE_EXT_DIR` | pasta da extensão |
 
+Se há um grupo de segredos em uso (o do cofre, marcado com "Usar nas abas"), a aba do comando nasce também com os segredos dele como variáveis de ambiente, como qualquer terminal do leve. É assim que uma extensão recebe um token sem gravá-lo em arquivo. As telas não recebem os segredos.
+
 O comando fala com o usuário pela saída do terminal. O código de saída é o do próprio comando.
 
 ## Telas

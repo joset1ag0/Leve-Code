@@ -170,7 +170,7 @@ Senha esquecida não tem recuperação, como num KeePass: a senha não fica grav
 
 "Usar nas abas" marca o grupo com ●: é ele que entra como variáveis de ambiente.
 
-O grupo em uso aparece no botão "segredos" da tela inicial. As abas de terminal e do Claude abertas depois disso, inclusive as conversas retomadas pela tela inicial, nascem com os segredos do grupo como variáveis de ambiente. Uma aba que já estava rodando só recebe os segredos quando reiniciar. A escolha fica guardada por workspace e por aba, só com os nomes do cofre e do grupo; os valores nunca saem do cofre para o estado salvo.
+O grupo em uso aparece no botão "segredos" da tela inicial. As abas de terminal e do Claude abertas depois disso, inclusive as conversas retomadas pela tela inicial e as abas dos comandos de extensão, nascem com os segredos do grupo como variáveis de ambiente. Uma aba que já estava rodando só recebe os segredos quando reiniciar. A escolha fica guardada por workspace e por aba, só com os nomes do cofre e do grupo; os valores nunca saem do cofre para o estado salvo.
 
 O cofre fica aberto até fechar o leve. Ao reabrir, a aba que usa segredos espera a senha do cofre antes de iniciar (Esc abre sem eles).
 
@@ -347,6 +347,7 @@ O botão "Instalar e usar" (Enter, ou dois cliques na extensão) instala a exten
 |---|---|
 | [`links`](loja/links) | guarda links para ver depois: salvar, listar e abrir, pelo painel de comandos ou por `leve-link` no terminal |
 | [`memoria`](loja/memoria) | memória do projeto: anotações em `.leve/memoria.md` que você e o Claude leem e escrevem com `leve-memoria` (escrita em Rust) |
+| [`slack`](loja/slack) | lê as mensagens do Slack: conversas em que você está e as últimas de cada uma, com `leve-slack`; o token fica no cofre |
 
 Cada uma traz uma skill que ensina o Claude a usá-la; ligue em Ctrl-A `s`.
 

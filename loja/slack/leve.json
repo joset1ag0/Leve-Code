@@ -1,0 +1,10 @@
+{
+  "contract": 1,
+  "name": "slack",
+  "description": "Lê as mensagens do Slack: conversas em que você está e as últimas mensagens de cada uma",
+  "commands": [
+    { "title": "Slack: conferir a ligação", "run": "\"$LEVE_EXT_DIR/bin/leve-slack\" quem" },
+    { "title": "Slack: ver as conversas", "run": "\"$LEVE_EXT_DIR/bin/leve-slack\" canais" },
+    { "title": "Slack: ler uma conversa", "run": "\"$LEVE_EXT_DIR/bin/leve-slack\" ler" }
+  ]
+}
