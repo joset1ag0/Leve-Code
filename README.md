@@ -30,6 +30,7 @@ Um binário único de cerca de 5 MB, com janela própria, que junta árvore de p
 - **Agentes e rotinas:** crie agentes do Claude Code e rotinas (pedidos ou comandos que rodam quando você manda ou de tempos em tempos).
 - **Biblioteca de skills:** um painel lista suas skills e liga ou desliga cada uma no projeto atual.
 - **Plugins e extensões:** cole o endereço de um repositório git e ele é clonado e ligado ao ambiente. Extensões seguem um [contrato](EXTENSOES.md) e não passam de 1 MB.
+- **Loja:** uma lista de extensões prontas, instaladas com uma tecla. Já traz uma para guardar links e uma de memória do projeto.
 
 ## Instalar
 
@@ -87,6 +88,7 @@ Ctrl-A `w` (ou o botão "workspaces" da tela inicial) lista as pastas já usadas
 | `w` | trocar de workspace (a pasta do projeto) |
 | `h` | tela inicial, com as conversas recentes |
 | `l` | cofres de segredos |
+| `j` | loja de extensões |
 | `t` | novo terminal |
 | `f` | trocar a cor da guia do terminal |
 | `c` | novo Claude Code |
@@ -228,6 +230,19 @@ Uma **extensão** é um plugin com um arquivo `leve.json` na raiz. Além do que 
 
 Um plugin ou extensão é código de terceiros rodando nos seus terminais e no Claude. Adicione só repositório em que você confia.
 
+## Loja
+
+Ctrl-A `j` (ou o botão "loja" da tela inicial) abre a loja: as extensões que ficam na pasta [`loja/`](loja) deste repositório. Na primeira vez o leve baixa o catálogo com o git, numa aba à vista; depois é só abrir a loja de novo.
+
+Enter instala a extensão selecionada, ou troca pela versão do catálogo se ela já veio da loja. `u` baixa o catálogo de novo. Para remover, use o painel de plugins (Ctrl-A `g`, depois `d` duas vezes).
+
+| Extensão | O que faz |
+|---|---|
+| [`links`](loja/links) | guarda links para ver depois: salvar, listar e abrir, pelo painel de comandos ou por `leve-link` no terminal |
+| [`memoria`](loja/memoria) | memória do projeto: anotações em `.leve/memoria.md` que você e o Claude leem e escrevem com `leve-memoria` (escrita em Rust) |
+
+Cada uma traz uma skill que ensina o Claude a usá-la; ligue em Ctrl-A `s`.
+
 ## Limites
 
 - Não tem desfazer.
@@ -256,7 +271,7 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/janela.rs` | janela própria: desenho das letras, teclado e mouse |
 | `src/auto.rs` | agentes e rotinas |
 | `src/skills.rs` | biblioteca de skills |
-| `src/plugins.rs` | plugins e extensões |
+| `src/plugins.rs` | plugins, extensões e a loja |
 | `src/state.rs` | estado salvo em disco |
 | `src/home.rs` | tela inicial |
 | `src/sessions.rs` | conversas recentes do Claude e os resumos |

@@ -1,0 +1,15 @@
+[package]
+name = "leve-memoria"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Memória do projeto para o editor leve"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[workspace]

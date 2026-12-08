@@ -79,6 +79,14 @@ Uma extensão é instalada como qualquer plugin: no leve, Ctrl-A `g`, depois `a`
 
 Para publicar, ponha a pasta num repositório git com o `leve.json` na raiz.
 
+## Loja
+
+A loja do leve (Ctrl-A `j`) lista as extensões da pasta [`loja/`](loja) do repositório do leve: cada subpasta é uma extensão, e o nome da subpasta é o nome com que ela é instalada. Para oferecer uma extensão na loja, mande um pull request acrescentando a pasta dela ali.
+
+A instalação pela loja copia a pasta para `~/.config/leve/plugins/<nome>` (sem `.git` nem `target`). Executável compilado vai pronto dentro de `bin/`, e a regra de 1 MB vale do mesmo jeito.
+
+A variável de ambiente `LEVE_LOJA` troca o repositório do catálogo por outro que tenha uma pasta `loja/` na raiz.
+
 ## O que o contrato 1 não cobre
 
 Uma extensão não desenha na tela do leve, não cria teclas novas e não roda sozinha: ela só age quando o usuário escolhe um comando. Mudanças que quebrem extensões existentes virão num contrato 2, e o leve continuará dizendo qual contrato entende.

@@ -1,0 +1,110 @@
+#!/bin/sh
+# leve-link: guarda endereços para ver depois.
+#
+#   leve-link add [endereço] [título]   salva (sem endereço, pergunta)
+#   leve-link [list] [texto]            lista, filtrando por texto
+#   leve-link open [número]             abre no navegador
+#   leve-link rm <número>               apaga
+#
+# Os links ficam em ~/.local/share/leve/links.tsv, um por linha:
+# data, endereço, título e pasta do projeto, separados por tabulação.
+set -eu
+
+FILE="${LEVE_LINKS:-${XDG_DATA_HOME:-$HOME/.local/share}/leve/links.tsv}"
+mkdir -p "$(dirname "$FILE")"
+touch "$FILE"
+
+fail() {
+    echo "leve-link: $1" >&2
+    exit 1
+}
+
+# Endereço que está na área de transferência, se houver.
+clipboard() {
+    { wl-paste -n 2>/dev/null || xclip -o -selection clipboard 2>/dev/null || true; } | head -n 1
+}
+
+number() {
+    case "${1:-}" in
+        '' | *[!0-9]*) fail "diga o número do link (veja com: leve-link list)" ;;
+    esac
+    [ "$1" -ge 1 ] && [ "$1" -le "$(wc -l < "$FILE")" ] || fail "não há link com o número $1"
+}
+
+add() {
+    url="${1:-}"
+    [ $# -gt 0 ] && shift
+    title="$*"
+    if [ -z "$url" ]; then
+        hint=$(clipboard)
+        case "$hint" in
+            http://* | https://*) printf 'Endereço [%s]: ' "$hint" ;;
+            *) hint='' && printf 'Endereço: ' ;;
+        esac
+        read -r url || true
+        [ -n "$url" ] || url="$hint"
+        printf 'Título (opcional): '
+        read -r title || true
+    fi
+    case "$url" in
+        *[[:space:]]*) fail "o endereço não pode ter espaço" ;;
+        http://* | https://*) ;;
+        *) fail "isso não parece um endereço (comece com http:// ou https://)" ;;
+    esac
+    if cut -f 2 "$FILE" | grep -qxF -- "$url"; then
+        echo "esse link já estava salvo"
+        return
+    fi
+    title=$(printf '%s' "$title" | tr '\t\n' '  ')
+    printf '%s\t%s\t%s\t%s\n' "$(date +%Y-%m-%d)" "$url" "$title" "${LEVE_ROOT:-$PWD}" >> "$FILE"
+    echo "salvo: $url"
+}
+
+list() {
+    if [ ! -s "$FILE" ]; then
+        echo "Nenhum link salvo ainda. Salve com: leve-link add <endereço> [título]"
+        return
+    fi
+    awk -F '\t' -v q="${1:-}" '
+        q == "" || index(tolower($0), tolower(q)) {
+            printf "%3d  %s  %s\n     %s\n", NR, $1, ($3 == "" ? "(sem título)" : $3), $2
+        }' "$FILE"
+}
+
+open_link() {
+    n="${1:-}"
+    if [ -z "$n" ]; then
+        list
+        [ -s "$FILE" ] || return 0
+        printf 'Número do link para abrir: '
+        read -r n || true
+    fi
+    number "$n"
+    url=$(sed -n "${n}p" "$FILE" | cut -f 2)
+    if command -v xdg-open > /dev/null 2>&1; then
+        xdg-open "$url" > /dev/null 2>&1 &
+    elif command -v open > /dev/null 2>&1; then
+        open "$url"
+    else
+        fail "não achei como abrir o navegador; o endereço é $url"
+    fi
+    echo "abrindo $url"
+}
+
+remove() {
+    number "${1:-}"
+    url=$(sed -n "${1}p" "$FILE" | cut -f 2)
+    sed "${1}d" "$FILE" > "$FILE.tmp"
+    mv "$FILE.tmp" "$FILE"
+    echo "apagado: $url"
+}
+
+cmd="${1:-list}"
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    add) add "$@" ;;
+    list) list "$@" ;;
+    open) open_link "$@" ;;
+    rm) remove "$@" ;;
+    *) sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

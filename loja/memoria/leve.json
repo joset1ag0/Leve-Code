@@ -1,0 +1,10 @@
+{
+  "contract": 1,
+  "name": "memoria",
+  "description": "Memória do projeto: anotações que ficam na pasta e que o Claude lê e escreve",
+  "commands": [
+    { "title": "Memória: anotar", "run": "\"$LEVE_EXT_DIR/bin/leve-memoria\" add" },
+    { "title": "Memória: ver as anotações do projeto", "run": "\"$LEVE_EXT_DIR/bin/leve-memoria\" list" },
+    { "title": "Memória: ver as anotações gerais", "run": "\"$LEVE_EXT_DIR/bin/leve-memoria\" -g list" }
+  ]
+}

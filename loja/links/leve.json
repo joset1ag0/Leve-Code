@@ -1,0 +1,10 @@
+{
+  "contract": 1,
+  "name": "links",
+  "description": "Guarda links para ver depois: salvar, listar, abrir",
+  "commands": [
+    { "title": "Links: salvar um link", "run": "\"$LEVE_EXT_DIR/bin/leve-link\" add" },
+    { "title": "Links: ver os salvos", "run": "\"$LEVE_EXT_DIR/bin/leve-link\" list" },
+    { "title": "Links: abrir um salvo", "run": "\"$LEVE_EXT_DIR/bin/leve-link\" open" }
+  ]
+}

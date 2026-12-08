@@ -242,3 +242,99 @@ pub fn remove(p: &Plugin) -> Result<(), String> {
         std::fs::remove_dir_all(&p.dir).map_err(|e| e.to_string())
     }
 }
+
+/// Repositório da loja: as extensões ficam cada uma numa pasta dentro de `loja/`.
+const STORE_URL: &str = "https://github.com/joset1ag0/leve-code.git";
+/// Marca deixada na extensão instalada pela loja, para a loja poder atualizá-la.
+const STORE_MARK: &str = ".loja";
+
+/// Extensão oferecida na loja.
+pub struct StoreItem {
+    pub name: String,
+    pub desc: String,
+    pub dir: PathBuf,
+    pub installed: bool,
+    /// Motivo de a extensão não poder ser instalada.
+    pub refused: Option<String>,
+}
+
+/// Cópia local do catálogo da loja.
+fn store_dir() -> Option<PathBuf> {
+    Some(crate::state::config()?.join("loja"))
+}
+
+pub fn store_fetched() -> bool {
+    store_dir().is_some_and(|d| d.join(".git").exists())
+}
+
+/// Comando que baixa ou atualiza o catálogo, com as variáveis que ele usa.
+pub fn store_fetch() -> Result<(Vec<String>, Vec<(String, String)>, PathBuf), String> {
+    let dir = store_dir().ok_or("sem pasta de usuário")?;
+    let base = dir.parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let url = std::env::var("LEVE_LOJA").unwrap_or_else(|_| STORE_URL.into());
+    let script = r#"if [ -d "$LEVE_LOJA_DIR/.git" ]; then
+    git -C "$LEVE_LOJA_DIR" pull --ff-only
+else
+    git clone --depth 1 --filter=blob:none --sparse -- "$LEVE_LOJA_URL" "$LEVE_LOJA_DIR" &&
+        git -C "$LEVE_LOJA_DIR" sparse-checkout set loja
+fi && echo && echo "catálogo da loja em dia: Ctrl-A j abre a loja""#;
+    let env = vec![
+        ("LEVE_LOJA_URL".to_owned(), url),
+        ("LEVE_LOJA_DIR".to_owned(), dir.to_string_lossy().into_owned()),
+    ];
+    Ok((["sh", "-c", script].map(String::from).to_vec(), env, base))
+}
+
+pub fn store() -> Vec<StoreItem> {
+    let Some(Ok(rd)) = store_dir().map(|d| std::fs::read_dir(d.join("loja"))) else { return Vec::new() };
+    let installed = dir();
+    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    dirs.into_iter()
+        .map(|dir| {
+            let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let (desc, refused) = match inspect(&dir) {
+                Kind::Ext(m) => (m.description, None),
+                Kind::Refused(why) => (String::new(), Some(why)),
+                Kind::Plugin => (String::new(), Some("sem leve.json".into())),
+            };
+            let installed = installed.as_ref().is_some_and(|d| d.join(&name).exists());
+            StoreItem { name, desc, dir, installed, refused }
+        })
+        .collect()
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let (src, dst) = (e.path(), to.join(e.file_name()));
+        if e.file_type()?.is_dir() {
+            if e.file_name() != ".git" && e.file_name() != "target" {
+                copy_dir(&src, &dst)?;
+            }
+        } else {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Instala a extensão da loja, ou troca pela versão do catálogo se já veio da loja.
+pub fn store_install(item: &StoreItem) -> Result<String, String> {
+    if let Some(why) = &item.refused {
+        return Err(format!("{} não pode ser instalada: {why}", item.name));
+    }
+    let dst = dir().ok_or("sem pasta de usuário")?.join(&item.name);
+    let update = dst.exists();
+    if update {
+        if !dst.join(STORE_MARK).is_file() {
+            return Err(format!("já existe um plugin {} que não veio da loja", item.name));
+        }
+        std::fs::remove_dir_all(&dst).map_err(|e| e.to_string())?;
+    }
+    copy_dir(&item.dir, &dst)
+        .and_then(|()| std::fs::write(dst.join(STORE_MARK), ""))
+        .map_err(|e| e.to_string())?;
+    Ok(format!("{} {}", item.name, if update { "atualizada" } else { "instalada" }))
+}

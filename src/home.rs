@@ -108,7 +108,7 @@ impl App {
             Some((v, g)) => format!("segredos: {v}/{g}"),
             None => "segredos: nenhum".into(),
         };
-        let chips = [('c', "+ Claude".to_owned()), ('t', "+ terminal".into()), ('w', "workspaces".into()), ('l', secrets)];
+        let chips = [('c', "+ Claude".to_owned()), ('t', "+ terminal".into()), ('w', "workspaces".into()), ('j', "loja".into()), ('l', secrets)];
         let mut cx = x;
         for (key, label) in chips {
             let text = format!(" {label} ");

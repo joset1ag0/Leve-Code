@@ -36,7 +36,7 @@ use auto::{Agent, Routine};
 use editor::Doc;
 use home::Big;
 use img::Img;
-use plugins::{ExtCommand, Plugin};
+use plugins::{ExtCommand, Plugin, StoreItem};
 use sessions::Session;
 use skills::{Skill, Status};
 use state::{State, TabState};
@@ -60,6 +60,7 @@ Ctrl-A é a tecla de comando. Depois dela:
   e  alternar árvore/aba       b  mostrar/esconder a árvore
   w  trocar de workspace (pasta do projeto)
   h  tela inicial: conversas   l  cofre de segredos
+  j  loja de extensões
   s  biblioteca de skills      g  plugins e extensões
   a  agentes                   o  rotinas
   k  comandos das extensões    v  Markdown: ler/editar
@@ -87,7 +88,7 @@ depois de desligar.
 const TAB_COLORS: [Color; 6] =
     [Color::Red, Color::Green, Color::Yellow, Color::Blue, Color::Magenta, Color::Cyan];
 
-const LEADER_HINT: &str = " h início · l cofre · w workspace · t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
+const LEADER_HINT: &str = " h início · l cofre · j loja · w workspace · t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
 
 enum Tab {
     Term(Term),
@@ -146,6 +147,7 @@ enum Mode {
     Commands(Vec<ExtCommand>, usize),
     Workspaces(Vec<PathBuf>, usize),
     Vaults(Vec<String>, usize),
+    Store(Vec<StoreItem>, usize),
     /// Grupos de um cofre aberto: (cofre, grupos, seleção).
     Groups(String, Vec<String>, usize),
     /// Segredos de um grupo: (cofre, grupo, nomes, seleção, valores à mostra).
@@ -608,6 +610,7 @@ impl App {
             Mode::Commands(v, s) => Some((v.len(), s)),
             Mode::Workspaces(v, s) => Some((v.len(), s)),
             Mode::Vaults(v, s) => Some((v.len(), s)),
+            Mode::Store(v, s) => Some((v.len(), s)),
             Mode::Groups(_, v, s) => Some((v.len(), s)),
             Mode::Secrets(_, _, v, s, _) => Some((v.len(), s)),
             Mode::Normal | Mode::Leader | Mode::Scroll => None,
@@ -754,6 +757,7 @@ impl App {
             Mode::Commands(items, sel) => self.commands_key(k, items, sel),
             Mode::Workspaces(items, sel) => self.workspaces_key(k, items, sel),
             Mode::Vaults(items, sel) => self.vaults_key(k, items, sel),
+            Mode::Store(items, sel) => self.store_key(k, items, sel),
             Mode::Groups(vault, items, sel) => self.groups_key(k, vault, items, sel),
             Mode::Secrets(vault, group, items, sel, shown) => {
                 self.secrets_key(k, vault, group, items, sel, shown)
@@ -827,6 +831,13 @@ impl App {
                 }
             }
             KeyCode::Char('l') => self.mode = Mode::Vaults(vault::list(), 0),
+            KeyCode::Char('j') => {
+                if plugins::store_fetched() {
+                    self.mode = Mode::Store(plugins::store(), 0);
+                } else {
+                    self.fetch_store();
+                }
+            }
             KeyCode::Char('e') => {
                 if self.focus == Focus::Main {
                     self.focus = Focus::Tree;
@@ -1326,6 +1337,35 @@ impl App {
         self.mode = Mode::Workspaces(items, sel);
     }
 
+    /// Baixa ou atualiza o catálogo da loja numa aba, à vista.
+    fn fetch_store(&mut self) {
+        match plugins::store_fetch() {
+            Ok((argv, env, cwd)) => {
+                let mut t = self.cmd_term("loja".into(), argv, cwd);
+                t.env = env;
+                self.push_tab(Tab::Term(t));
+            }
+            Err(e) => self.msg = e,
+        }
+    }
+
+    fn store_key(&mut self, k: KeyEvent, mut items: Vec<StoreItem>, mut sel: usize) {
+        match k.code {
+            _ if nav(&k, items.len(), &mut sel) => {}
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Char('u') => return self.fetch_store(),
+            KeyCode::Enter => {
+                if let Some(item) = items.get(sel) {
+                    self.msg = plugins::store_install(item).unwrap_or_else(|e| e);
+                    self.langs = syntax::load();
+                    items = plugins::store();
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Store(items, sel);
+    }
+
     /// Muda o conteúdo de um cofre aberto e grava na hora.
     fn vault_edit(&mut self, name: &str, change: impl FnOnce(&mut vault::Groups)) {
         let Some(v) = self.vaults.get_mut(name) else {
@@ -1662,6 +1702,23 @@ impl App {
                     .map(|v| {
                         let open = self.vaults.contains_key(v);
                         (format!("{v}  {}", if open { "aberto" } else { "trancado" }), !open)
+                    })
+                    .collect(),
+                *sel,
+            ),
+            Mode::Store(items, sel) => draw_list(
+                f,
+                " loja de extensões ",
+                " Enter instala ou atualiza · u baixa o catálogo de novo · Esc fecha ",
+                "O catálogo está vazio.\nAperte u para baixar de novo.",
+                items
+                    .iter()
+                    .map(|i| {
+                        let mark = if i.installed { "[x]" } else { "[ ]" };
+                        match &i.refused {
+                            Some(why) => (format!("{mark} {}  RECUSADA: {why}", i.name), true),
+                            None => row(format!("{mark} {}  {}", i.name, i.desc)),
+                        }
                     })
                     .collect(),
                 *sel,
