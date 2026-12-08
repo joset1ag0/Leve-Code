@@ -1,0 +1,898 @@
+mod editor;
+mod plugins;
+mod skills;
+mod state;
+mod term;
+mod tree;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+use ratatui::buffer::Buffer;
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+    KeyModifiers,
+};
+use ratatui::crossterm::execute;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::{DefaultTerminal, Frame};
+
+use editor::Doc;
+use plugins::Plugin;
+use skills::{Skill, Status};
+use state::{State, TabState};
+use term::{encode_key, Kind, Msg, Term};
+use tree::Tree;
+
+const AUTOSAVE: Duration = Duration::from_secs(5);
+
+const HELP: &str = "\
+leve: editor de terminal
+
+Ctrl-A é a tecla de comando. Depois dela:
+  t  novo terminal             c  novo Claude Code
+  r  renomear a sessão         x  fechar a aba
+  n p  trocar de aba           1-9  ir para a aba
+  e  alternar árvore/aba       b  mostrar/esconder a árvore
+  s  biblioteca de skills      g  plugins do GitHub
+  [  rolar o terminal
+  ?  esta ajuda                q  sair (tudo fica salvo)
+  Ctrl-A  manda Ctrl-A ao terminal
+
+Árvore:   setas movem · Enter abre · ← fecha a pasta
+          a manda o arquivo ao Claude · r atualiza
+Arquivo:  Ctrl-S salva · Ctrl-F busca (Enter vazio repete)
+
+Abrindo de novo na mesma pasta, as abas, os nomes, o texto dos
+terminais e as conversas do Claude voltam, mesmo depois de desligar.
+";
+
+const LEADER_HINT: &str =
+    " t term · c claude · r renomear · x fechar · n/p abas · 1-9 · e árvore · b barra · s skills · g plugins · [ rolar · ? ajuda · q sair";
+
+enum Tab {
+    Term(Term),
+    File(Doc),
+}
+
+#[derive(PartialEq)]
+enum Focus {
+    Tree,
+    Main,
+}
+
+enum Prompt {
+    Rename,
+    Find,
+    NewSkill,
+    AddPlugin,
+}
+
+enum Mode {
+    Normal,
+    Leader,
+    Scroll,
+    Prompt(Prompt, String),
+    Skills(Vec<Skill>, usize),
+    Plugins(Vec<Plugin>, usize),
+    Help,
+}
+
+struct App {
+    root: PathBuf,
+    tree: Tree,
+    tabs: Vec<Tab>,
+    active: usize,
+    focus: Focus,
+    sidebar: bool,
+    mode: Mode,
+    msg: String,
+    confirm: Option<char>,
+    next_id: u64,
+    tx: Sender<Msg>,
+    dirty: bool,
+    quit: bool,
+    last_find: String,
+    page: usize,
+}
+
+impl App {
+    fn new(root: PathBuf, tx: Sender<Msg>) -> Self {
+        let st = state::load(&root);
+        let mut app = App {
+            tree: Tree::new(root.clone(), st.expanded.into_iter().collect()),
+            root,
+            tabs: Vec::new(),
+            active: 0,
+            focus: Focus::Tree,
+            sidebar: !st.sidebar_hidden,
+            mode: Mode::Normal,
+            msg: String::new(),
+            confirm: None,
+            next_id: 1,
+            tx,
+            dirty: false,
+            quit: false,
+            last_find: String::new(),
+            page: 10,
+        };
+        for t in st.tabs {
+            match t {
+                TabState::Term { name, kind, cwd, claude_id, history } => {
+                    let id = app.id();
+                    app.tabs.push(Tab::Term(Term::new(id, name, kind, cwd, claude_id, history)));
+                }
+                TabState::File { path, cy } => {
+                    if let Ok(mut d) = Doc::open(path) {
+                        d.cy = cy.min(d.lines.len() - 1);
+                        app.tabs.push(Tab::File(d));
+                    }
+                }
+            }
+        }
+        app.active = st.active.min(app.tabs.len().saturating_sub(1));
+        if !app.tabs.is_empty() {
+            app.focus = Focus::Main;
+        }
+        app
+    }
+
+    fn id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn snapshot(&mut self) -> State {
+        let tabs = self
+            .tabs
+            .iter_mut()
+            .map(|t| match t {
+                Tab::Term(t) => TabState::Term {
+                    name: t.name.clone(),
+                    kind: t.kind,
+                    cwd: t.current_cwd(),
+                    claude_id: t.claude_id.clone(),
+                    history: t.history(),
+                },
+                Tab::File(d) => TabState::File { path: d.path.clone(), cy: d.cy },
+            })
+            .collect();
+        State {
+            tabs,
+            active: self.active,
+            expanded: self.tree.expanded.iter().cloned().collect(),
+            sidebar_hidden: !self.sidebar,
+        }
+    }
+
+    fn save(&mut self) {
+        let st = self.snapshot();
+        if let Err(e) = state::save(&self.root, &st) {
+            self.msg = format!("não consegui salvar o estado: {e}");
+        }
+        self.dirty = false;
+    }
+
+    fn new_term(&mut self, kind: Kind) {
+        let n = self.tabs.iter().filter(|t| matches!(t, Tab::Term(x) if x.kind == kind)).count();
+        let label = if kind == Kind::Claude { "claude" } else { "term" };
+        let id = self.id();
+        let t = Term::new(id, format!("{label} {}", n + 1), kind, self.root.clone(), None, Vec::new());
+        self.tabs.push(Tab::Term(t));
+        self.active = self.tabs.len() - 1;
+        self.focus = Focus::Main;
+    }
+
+    fn open_file(&mut self, path: PathBuf) {
+        let found = self.tabs.iter().position(|t| matches!(t, Tab::File(d) if d.path == path));
+        match found {
+            Some(i) => self.active = i,
+            None => match Doc::open(path) {
+                Ok(d) => {
+                    self.tabs.push(Tab::File(d));
+                    self.active = self.tabs.len() - 1;
+                }
+                Err(e) => {
+                    self.msg = format!("não abri: {e}");
+                    return;
+                }
+            },
+        }
+        self.focus = Focus::Main;
+    }
+
+    fn unsaved(&self) -> bool {
+        self.tabs.iter().any(|t| matches!(t, Tab::File(d) if d.dirty))
+    }
+
+    fn send_to_claude(&mut self, path: &Path) {
+        let rel = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned();
+        let is_claude = |t: &Tab| matches!(t, Tab::Term(x) if x.kind == Kind::Claude && x.alive);
+        let target = if self.tabs.get(self.active).is_some_and(is_claude) {
+            Some(self.active)
+        } else {
+            self.tabs.iter().rposition(is_claude)
+        };
+        match target {
+            Some(i) => {
+                if let Tab::Term(t) = &mut self.tabs[i] {
+                    t.write(format!("@{rel} ").as_bytes());
+                }
+                self.active = i;
+                self.focus = Focus::Main;
+            }
+            None => self.msg = "nenhum Claude aberto: Ctrl-A c abre um".into(),
+        }
+    }
+
+    fn on_msg(&mut self, msg: Msg) {
+        self.dirty = true;
+        match msg {
+            Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => self.on_key(k),
+            Msg::Input(Event::Paste(s)) => self.on_paste(&s),
+            Msg::Input(_) => {}
+            Msg::Output(id, data) => {
+                if let Some(t) = self.term_by_id(id) {
+                    t.parser.process(&data);
+                }
+            }
+            Msg::Exited(id) => {
+                if let Some(t) = self.term_by_id(id) {
+                    t.exited();
+                }
+            }
+        }
+    }
+
+    fn term_by_id(&mut self, id: u64) -> Option<&mut Term> {
+        self.tabs.iter_mut().find_map(|t| match t {
+            Tab::Term(t) if t.id == id => Some(t),
+            _ => None,
+        })
+    }
+
+    fn active_term(&mut self) -> Option<&mut Term> {
+        match self.tabs.get_mut(self.active) {
+            Some(Tab::Term(t)) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn on_paste(&mut self, s: &str) {
+        match &mut self.mode {
+            Mode::Prompt(_, buf) => buf.push_str(s.lines().next().unwrap_or("")),
+            Mode::Normal if self.focus == Focus::Main => match self.tabs.get_mut(self.active) {
+                Some(Tab::Term(t)) => t.paste(s),
+                Some(Tab::File(d)) => d.insert_str(s),
+                None => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn on_key(&mut self, k: KeyEvent) {
+        self.msg.clear();
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match std::mem::replace(&mut self.mode, Mode::Normal) {
+            Mode::Help => {}
+            Mode::Prompt(kind, mut buf) => match k.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => self.commit(kind, buf),
+                KeyCode::Backspace => {
+                    buf.pop();
+                    self.mode = Mode::Prompt(kind, buf);
+                }
+                KeyCode::Char(c) if !ctrl => {
+                    buf.push(c);
+                    self.mode = Mode::Prompt(kind, buf);
+                }
+                _ => self.mode = Mode::Prompt(kind, buf),
+            },
+            Mode::Skills(items, sel) => self.skills_key(k, items, sel),
+            Mode::Plugins(items, sel) => self.plugins_key(k, items, sel),
+            Mode::Scroll => self.scroll_key(k),
+            Mode::Leader => self.leader(k),
+            Mode::Normal => {
+                if k.code == KeyCode::Char('a') && k.modifiers == KeyModifiers::CONTROL {
+                    self.mode = Mode::Leader;
+                    return;
+                }
+                self.confirm = None;
+                match self.focus {
+                    Focus::Tree => self.tree_key(k),
+                    Focus::Main => self.main_key(k),
+                }
+            }
+        }
+    }
+
+    fn leader(&mut self, k: KeyEvent) {
+        let prev = self.confirm.take();
+        let n = self.tabs.len();
+        match k.code {
+            KeyCode::Char('a') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                if let Some(t) = self.active_term() {
+                    t.write(&[1]);
+                }
+            }
+            KeyCode::Char('t') => self.new_term(Kind::Shell),
+            KeyCode::Char('c') => self.new_term(Kind::Claude),
+            KeyCode::Char('r') => match self.active_term() {
+                Some(t) => self.mode = Mode::Prompt(Prompt::Rename, t.name.clone()),
+                None => self.msg = "renomear vale para terminal".into(),
+            },
+            KeyCode::Char('x') if n > 0 => {
+                let dirty = matches!(&self.tabs[self.active], Tab::File(d) if d.dirty);
+                if dirty && prev != Some('x') {
+                    self.confirm = Some('x');
+                    self.msg = "arquivo não salvo: Ctrl-A x de novo fecha sem salvar".into();
+                } else {
+                    self.tabs.remove(self.active);
+                    self.active = self.active.min(self.tabs.len().saturating_sub(1));
+                    if self.tabs.is_empty() {
+                        self.focus = Focus::Tree;
+                        self.sidebar = true;
+                    }
+                }
+            }
+            KeyCode::Char('n') | KeyCode::Right if n > 0 => self.active = (self.active + 1) % n,
+            KeyCode::Char('p') | KeyCode::Left if n > 0 => self.active = (self.active + n - 1) % n,
+            KeyCode::Char(c @ '1'..='9') => {
+                let i = c as usize - '1' as usize;
+                if i < n {
+                    self.active = i;
+                    self.focus = Focus::Main;
+                }
+            }
+            KeyCode::Char('e') => {
+                if self.focus == Focus::Main || n == 0 {
+                    self.focus = Focus::Tree;
+                    self.sidebar = true;
+                    self.tree.rebuild();
+                } else {
+                    self.focus = Focus::Main;
+                }
+            }
+            KeyCode::Char('b') => {
+                self.sidebar = !self.sidebar;
+                if !self.sidebar && n > 0 {
+                    self.focus = Focus::Main;
+                }
+            }
+            KeyCode::Char('s') => self.mode = Mode::Skills(skills::list(&self.root), 0),
+            KeyCode::Char('g') => self.mode = Mode::Plugins(plugins::list(), 0),
+            KeyCode::Char('[') | KeyCode::PageUp => self.enter_scroll(),
+            KeyCode::Char('?') => self.mode = Mode::Help,
+            KeyCode::Char('q') => {
+                if self.unsaved() && prev != Some('q') {
+                    self.confirm = Some('q');
+                    self.msg = "há arquivo não salvo: Ctrl-A q de novo sai sem salvar".into();
+                } else {
+                    self.quit = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn enter_scroll(&mut self) {
+        let half = (self.page / 2).max(1) as isize;
+        if let Some(t) = self.active_term() {
+            t.scroll(half);
+            self.mode = Mode::Scroll;
+        }
+    }
+
+    fn scroll_key(&mut self, k: KeyEvent) {
+        let half = (self.page / 2).max(1) as isize;
+        let Some(t) = self.active_term() else { return };
+        let delta = match k.code {
+            KeyCode::Up | KeyCode::Char('k') => 1,
+            KeyCode::Down | KeyCode::Char('j') => -1,
+            KeyCode::PageUp | KeyCode::Char('u') => half,
+            KeyCode::PageDown | KeyCode::Char('d') => -half,
+            KeyCode::Char('g') => 1_000_000,
+            _ => {
+                t.parser.screen_mut().set_scrollback(0);
+                return;
+            }
+        };
+        t.scroll(delta);
+        self.mode = Mode::Scroll;
+    }
+
+    fn tree_key(&mut self, k: KeyEvent) {
+        match k.code {
+            KeyCode::Up | KeyCode::Char('k') => self.tree.step(-1),
+            KeyCode::Down | KeyCode::Char('j') => self.tree.step(1),
+            KeyCode::PageUp => self.tree.step(-(self.page as isize)),
+            KeyCode::PageDown => self.tree.step(self.page as isize),
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => {
+                if let Some(p) = self.tree.activate() {
+                    self.open_file(p);
+                }
+            }
+            KeyCode::Left | KeyCode::Char('h') => self.tree.collapse(),
+            KeyCode::Char('r') => self.tree.rebuild(),
+            KeyCode::Char('a') => {
+                if let Some(p) = self.tree.selected().map(|n| n.path.clone()) {
+                    self.send_to_claude(&p);
+                }
+            }
+            KeyCode::Tab if !self.tabs.is_empty() => self.focus = Focus::Main,
+            _ => {}
+        }
+    }
+
+    fn main_key(&mut self, k: KeyEvent) {
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+        match self.tabs.get_mut(self.active) {
+            None => {}
+            Some(Tab::Term(t)) => {
+                if k.code == KeyCode::PageUp && k.modifiers.contains(KeyModifiers::SHIFT) {
+                    self.enter_scroll();
+                } else if !t.alive {
+                    if k.code == KeyCode::Enter {
+                        t.spawn(&self.tx);
+                    }
+                } else {
+                    t.parser.screen_mut().set_scrollback(0);
+                    let bytes = encode_key(&k, t.parser.screen().application_cursor());
+                    t.write(&bytes);
+                }
+            }
+            Some(Tab::File(d)) => match k.code {
+                KeyCode::Char('s') if ctrl => {
+                    self.msg = match d.save() {
+                        Ok(()) => "salvo".into(),
+                        Err(e) => format!("não salvei: {e}"),
+                    }
+                }
+                KeyCode::Char('f') if ctrl => self.mode = Mode::Prompt(Prompt::Find, String::new()),
+                _ => d.key(&k, self.page),
+            },
+        }
+    }
+
+    fn commit(&mut self, kind: Prompt, buf: String) {
+        match kind {
+            Prompt::Rename => {
+                let name = buf.trim().to_owned();
+                if let (false, Some(t)) = (name.is_empty(), self.active_term()) {
+                    t.name = name;
+                }
+            }
+            Prompt::Find => {
+                if !buf.is_empty() {
+                    self.last_find = buf;
+                }
+                if let Some(Tab::File(d)) = self.tabs.get_mut(self.active) {
+                    if !d.find(&self.last_find) {
+                        self.msg = "não encontrado".into();
+                    }
+                }
+            }
+            Prompt::NewSkill => match skills::create(buf.trim()) {
+                Ok(file) => self.open_file(file),
+                Err(e) => self.msg = e,
+            },
+            Prompt::AddPlugin => match plugins::clone_cmd(&buf) {
+                Ok((name, argv, cwd)) => self.run_in_term(format!("clone {name}"), argv, cwd),
+                Err(e) => self.msg = e,
+            },
+        }
+    }
+
+    /// Roda um comando num terminal novo, à vista, para senha e erro aparecerem.
+    fn run_in_term(&mut self, name: String, argv: Vec<String>, cwd: PathBuf) {
+        let id = self.id();
+        let mut t = Term::new(id, name, Kind::Shell, cwd, None, Vec::new());
+        t.run = Some(argv);
+        self.tabs.push(Tab::Term(t));
+        self.active = self.tabs.len() - 1;
+        self.focus = Focus::Main;
+    }
+
+    fn plugins_key(&mut self, k: KeyEvent, mut items: Vec<Plugin>, mut sel: usize) {
+        let prev = self.confirm.take();
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Up | KeyCode::Char('k') => sel = sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => sel = (sel + 1).min(items.len().saturating_sub(1)),
+            KeyCode::Char('a') => {
+                self.mode = Mode::Prompt(Prompt::AddPlugin, String::new());
+                return;
+            }
+            KeyCode::Char('u') | KeyCode::Enter => {
+                if let Some(p) = items.get(sel) {
+                    let (name, dir) = (p.name.clone(), p.dir.clone());
+                    if k.code == KeyCode::Enter {
+                        self.run_in_term(name, Vec::new(), dir);
+                        if let Some(t) = self.active_term() {
+                            t.run = None;
+                        }
+                    } else {
+                        let argv = ["git", "pull", "--ff-only"].map(String::from).to_vec();
+                        self.run_in_term(format!("atualiza {name}"), argv, dir);
+                    }
+                    return;
+                }
+            }
+            KeyCode::Char('d') => {
+                if let Some(p) = items.get(sel) {
+                    if prev != Some('d') {
+                        self.confirm = Some('d');
+                        self.msg = format!("apagar o plugin {}? d de novo confirma", p.name);
+                    } else {
+                        self.msg = match plugins::remove(p) {
+                            Ok(()) => format!("plugin {} removido", p.name),
+                            Err(e) => format!("não removi: {e}"),
+                        };
+                        items = plugins::list();
+                        sel = sel.min(items.len().saturating_sub(1));
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Plugins(items, sel);
+    }
+
+    fn skills_key(&mut self, k: KeyEvent, mut items: Vec<Skill>, mut sel: usize) {
+        match k.code {
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Up | KeyCode::Char('k') => sel = sel.saturating_sub(1),
+            KeyCode::Down | KeyCode::Char('j') => sel = (sel + 1).min(items.len().saturating_sub(1)),
+            KeyCode::Enter | KeyCode::Char(' ') => {
+                if let Some(s) = items.get(sel) {
+                    self.msg = skills::toggle(&self.root, s).unwrap_or_else(|e| e);
+                    items = skills::list(&self.root);
+                    self.tree.rebuild();
+                }
+            }
+            KeyCode::Char('v') => {
+                if let Some(s) = items.get(sel) {
+                    self.open_file(s.dir.join("SKILL.md"));
+                }
+                return;
+            }
+            KeyCode::Char('n') => {
+                self.mode = Mode::Prompt(Prompt::NewSkill, String::new());
+                return;
+            }
+            _ => {}
+        }
+        self.mode = Mode::Skills(items, sel);
+    }
+
+    fn draw(&mut self, f: &mut Frame) {
+        let [bar, body, status] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(0), Constraint::Length(1)])
+                .areas(f.area());
+        let side_w = if self.sidebar { (body.width / 3).min(30) } else { 0 };
+        let [side, main] =
+            Layout::horizontal([Constraint::Length(side_w), Constraint::Min(0)]).areas(body);
+        self.page = main.height.max(2) as usize;
+
+        self.draw_tabs(f, bar);
+        self.draw_tree(f.buffer_mut(), side);
+        let mut cursor = match self.tabs.get_mut(self.active) {
+            None => {
+                f.render_widget(Paragraph::new(HELP), main);
+                None
+            }
+            Some(Tab::Term(t)) => {
+                t.ensure(main.height, main.width, &self.tx);
+                render_term(t.parser.screen(), main, f.buffer_mut())
+            }
+            Some(Tab::File(d)) => d.draw(main, f.buffer_mut()),
+        };
+        if self.focus != Focus::Main || !matches!(self.mode, Mode::Normal | Mode::Leader) {
+            cursor = None;
+        }
+        if let Some(c) = self.draw_status(f.buffer_mut(), status) {
+            cursor = Some(c);
+        }
+        match &self.mode {
+            Mode::Skills(items, sel) => draw_skills(f, items, *sel),
+            Mode::Plugins(items, sel) => draw_plugins(f, items, *sel),
+            Mode::Help => {
+                let area = centered(f.area(), 72, 22);
+                f.render_widget(Clear, area);
+                f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(" ajuda ")), area);
+            }
+            _ => {}
+        }
+        if let Some(c) = cursor {
+            f.set_cursor_position(c);
+        }
+    }
+
+    fn draw_tabs(&self, f: &mut Frame, area: Rect) {
+        let labels: Vec<String> = self
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(i, t)| match t {
+                Tab::Term(t) => format!(" {}:{}{} ", i + 1, t.name, if t.alive { "" } else { "·" }),
+                Tab::File(d) => format!(" {}:{}{} ", i + 1, d.name(), if d.dirty { "*" } else { "" }),
+            })
+            .collect();
+        let width = |from: usize| -> usize {
+            labels[from..=self.active].iter().map(|l| l.chars().count()).sum()
+        };
+        let mut start = 0;
+        while start < self.active && width(start) > area.width as usize {
+            start += 1;
+        }
+        let spans: Vec<Span> = labels
+            .iter()
+            .enumerate()
+            .skip(start)
+            .map(|(i, l)| {
+                let st = if i == self.active {
+                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
+                } else {
+                    Style::default().add_modifier(Modifier::DIM)
+                };
+                Span::styled(l.as_str(), st)
+            })
+            .collect();
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+
+    fn draw_tree(&mut self, buf: &mut Buffer, area: Rect) {
+        if area.width < 2 || area.height == 0 {
+            return;
+        }
+        let h = area.height as usize;
+        let t = &mut self.tree;
+        if t.sel < t.top {
+            t.top = t.sel;
+        } else if t.sel >= t.top + h {
+            t.top = t.sel + 1 - h;
+        }
+        let w = area.width - 1;
+        for row in 0..h {
+            let y = area.y + row as u16;
+            buf[(area.x + w, y)]
+                .set_symbol("│")
+                .set_style(Style::default().add_modifier(Modifier::DIM));
+            let Some(n) = t.nodes.get(t.top + row) else { continue };
+            let mark = match (n.is_dir, t.expanded.contains(&n.path)) {
+                (true, true) => "▾ ",
+                (true, false) => "▸ ",
+                _ => "  ",
+            };
+            let mut st = Style::default();
+            if n.is_dir {
+                st = st.fg(Color::Blue).add_modifier(Modifier::BOLD);
+            }
+            if t.top + row == t.sel {
+                let sel = if self.focus == Focus::Tree { Modifier::REVERSED } else { Modifier::UNDERLINED };
+                st = st.add_modifier(sel);
+                buf.set_style(Rect::new(area.x, y, w, 1), st);
+            }
+            let text = format!("{}{}{}", "  ".repeat(n.depth), mark, n.name);
+            buf.set_stringn(area.x, y, text, w as usize, st);
+        }
+    }
+
+    fn draw_status(&self, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
+        let st = Style::default().add_modifier(Modifier::REVERSED);
+        buf.set_style(area, st);
+        let mut cursor = None;
+        let left = match &self.mode {
+            Mode::Prompt(kind, b) => {
+                let label = match kind {
+                    Prompt::Rename => "nome da sessão",
+                    Prompt::Find => "buscar",
+                    Prompt::NewSkill => "nome da skill nova",
+                    Prompt::AddPlugin => "endereço git do plugin",
+                };
+                let text = format!(" {label}: {b}");
+                cursor = Some((area.x + text.chars().count() as u16, area.y));
+                text
+            }
+            Mode::Leader => LEADER_HINT.into(),
+            Mode::Scroll => " ROLAGEM  setas · PgUp/PgDn · g topo · outra tecla volta".into(),
+            _ if !self.msg.is_empty() => format!(" {}", self.msg),
+            _ => match self.tabs.get(self.active) {
+                Some(Tab::File(d)) if self.focus == Focus::Main => format!(
+                    " Ctrl-A ? ajuda · Ctrl-S salva · Ctrl-F busca · linha {}, coluna {}{}",
+                    d.cy + 1,
+                    d.cx + 1,
+                    if d.readonly { " · somente leitura" } else { "" }
+                ),
+                _ => " Ctrl-A ? ajuda".into(),
+            },
+        };
+        buf.set_stringn(area.x, area.y, &left, area.width as usize, st);
+        let right = format!("{} ", self.root.display());
+        let (lw, rw) = (left.chars().count(), right.chars().count());
+        if lw + rw + 2 <= area.width as usize {
+            buf.set_string(area.x + area.width - rw as u16, area.y, right, st);
+        }
+        cursor
+    }
+}
+
+fn centered(area: Rect, w: u16, h: u16) -> Rect {
+    let (w, h) = (w.min(area.width), h.min(area.height));
+    Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
+}
+
+fn draw_plugins(f: &mut Frame, items: &[Plugin], sel: usize) {
+    let full = f.area();
+    let area = centered(full, full.width.saturating_sub(8).max(20), full.height.saturating_sub(4).max(6));
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .title(" plugins do GitHub ")
+        .title_bottom(" a adicionar · u atualizar · Enter abrir pasta · d apagar · Esc fecha ");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if items.is_empty() {
+        let text = "Nenhum plugin ainda.\nAperte a e cole o endereço git (https ou ssh) do repositório.";
+        f.render_widget(Paragraph::new(text), inner);
+        return;
+    }
+    let h = inner.height as usize;
+    let top = (sel + 1).saturating_sub(h);
+    let buf = f.buffer_mut();
+    for (row, p) in items.iter().enumerate().skip(top).take(h) {
+        let mut parts = Vec::new();
+        if p.skills > 0 {
+            parts.push(format!("{} skill(s)", p.skills));
+        }
+        if p.claude > 0 {
+            parts.push("plugin do Claude Code".into());
+        }
+        if p.bin {
+            parts.push("bin no PATH".into());
+        }
+        if parts.is_empty() {
+            parts.push("só a pasta (sem skill, plugin do Claude nem bin)".into());
+        }
+        let mut st = Style::default();
+        if row == sel {
+            st = st.add_modifier(Modifier::REVERSED);
+        }
+        let y = inner.y + (row - top) as u16;
+        buf.set_style(Rect::new(inner.x, y, inner.width, 1), st);
+        buf.set_stringn(inner.x, y, format!("{}  {}", p.name, parts.join(" · ")), inner.width as usize, st);
+    }
+}
+
+fn draw_skills(f: &mut Frame, items: &[Skill], sel: usize) {
+    let full = f.area();
+    let area = centered(full, full.width.saturating_sub(8).max(20), full.height.saturating_sub(4).max(6));
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .title(" biblioteca de skills ")
+        .title_bottom(" espaço liga/desliga no projeto · v ver · n nova · Esc fecha ");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if items.is_empty() {
+        let dir = skills::library_dir().map(|d| d.display().to_string()).unwrap_or_default();
+        let text = format!("Nenhuma skill ainda.\nAperte n para criar a primeira em {dir}");
+        f.render_widget(Paragraph::new(text), inner);
+        return;
+    }
+    let h = inner.height as usize;
+    let top = (sel + 1).saturating_sub(h);
+    let buf = f.buffer_mut();
+    for (row, s) in items.iter().enumerate().skip(top).take(h) {
+        let mark = match s.status {
+            Status::On => "[x]",
+            Status::Off => "[ ]",
+            Status::Global => " ∞ ",
+        };
+        let mut st = Style::default();
+        if s.status == Status::Global {
+            st = st.add_modifier(Modifier::DIM);
+        }
+        if row == sel {
+            st = st.add_modifier(Modifier::REVERSED);
+        }
+        let y = inner.y + (row - top) as u16;
+        buf.set_style(Rect::new(inner.x, y, inner.width, 1), st);
+        let text = format!("{mark} {}  {}", s.name, s.desc);
+        buf.set_stringn(inner.x, y, text, inner.width as usize, st);
+    }
+}
+
+fn render_term(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
+    let color = |c: vt100::Color| match c {
+        vt100::Color::Default => Color::Reset,
+        vt100::Color::Idx(i) => Color::Indexed(i),
+        vt100::Color::Rgb(r, g, b) => Color::Rgb(r, g, b),
+    };
+    for r in 0..area.height {
+        for c in 0..area.width {
+            let Some(cell) = screen.cell(r, c) else { continue };
+            if cell.is_wide_continuation() {
+                continue;
+            }
+            let mut m = Modifier::empty();
+            m.set(Modifier::BOLD, cell.bold());
+            m.set(Modifier::DIM, cell.dim());
+            m.set(Modifier::ITALIC, cell.italic());
+            m.set(Modifier::UNDERLINED, cell.underline());
+            m.set(Modifier::REVERSED, cell.inverse());
+            let st = Style::default().fg(color(cell.fgcolor())).bg(color(cell.bgcolor())).add_modifier(m);
+            buf[(area.x + c, area.y + r)]
+                .set_symbol(if cell.has_contents() { cell.contents() } else { " " })
+                .set_style(st);
+        }
+    }
+    (!screen.hide_cursor() && screen.scrollback() == 0).then(|| {
+        let (r, c) = screen.cursor_position();
+        (area.x + c, area.y + r)
+    })
+}
+
+fn run(terminal: &mut DefaultTerminal, app: &mut App, rx: Receiver<Msg>) -> std::io::Result<()> {
+    let mut last_save = Instant::now();
+    loop {
+        terminal.draw(|f| app.draw(f))?;
+        match rx.recv_timeout(AUTOSAVE) {
+            Ok(m) => app.on_msg(m),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+        for m in rx.try_iter().take(256) {
+            app.on_msg(m);
+        }
+        if app.quit {
+            return Ok(());
+        }
+        if app.dirty && last_save.elapsed() >= AUTOSAVE {
+            app.save();
+            last_save = Instant::now();
+        }
+    }
+}
+
+fn main() {
+    let arg = std::env::args().nth(1);
+    match arg.as_deref() {
+        Some("-h" | "--help") => {
+            println!("uso: leve [pasta]\n\n{HELP}");
+            return;
+        }
+        Some("-V" | "--version") => {
+            println!("leve {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        _ => {}
+    }
+    let root = match std::fs::canonicalize(arg.as_deref().unwrap_or(".")) {
+        Ok(p) if p.is_dir() => p,
+        _ => {
+            eprintln!("leve: pasta inválida");
+            std::process::exit(2);
+        }
+    };
+    let (tx, rx) = mpsc::channel();
+    let mut app = App::new(root, tx.clone());
+    let mut terminal = ratatui::init();
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    std::thread::spawn(move || {
+        while let Ok(ev) = event::read() {
+            if tx.send(Msg::Input(ev)).is_err() {
+                break;
+            }
+        }
+    });
+    let res = run(&mut terminal, &mut app, rx);
+    app.save();
+    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    ratatui::restore();
+    if let Err(e) = res {
+        eprintln!("leve: {e}");
+    }
+}
