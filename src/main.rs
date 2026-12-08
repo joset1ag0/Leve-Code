@@ -1,15 +1,18 @@
 mod auto;
 mod editor;
+mod home;
 mod img;
 #[cfg(feature = "janela")]
 mod janela;
 mod md;
 mod plugins;
+mod sessions;
 mod skills;
 mod state;
 mod syntax;
 mod term;
 mod tree;
+mod vault;
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
@@ -31,15 +34,20 @@ use ratatui::{DefaultTerminal, Frame};
 
 use auto::{Agent, Routine};
 use editor::Doc;
+use home::Big;
 use img::Img;
 use plugins::{ExtCommand, Plugin};
+use sessions::Session;
 use skills::{Skill, Status};
 use state::{State, TabState};
 use syntax::Lang;
 use term::{encode_key, Kind, Msg, Term};
 use tree::Tree;
+use vault::Vault;
 
 const AUTOSAVE: Duration = Duration::from_secs(5);
+/// De quanto em quanto tempo a tela inicial relê as conversas do Claude.
+const RESCAN: Duration = Duration::from_secs(30);
 
 const HELP: &str = "\
 leve: editor de terminal
@@ -51,6 +59,7 @@ Ctrl-A é a tecla de comando. Depois dela:
   n p  trocar de aba           1-9  ir para a aba
   e  alternar árvore/aba       b  mostrar/esconder a árvore
   w  trocar de workspace (pasta do projeto)
+  h  tela inicial: conversas   l  cofre de segredos
   s  biblioteca de skills      g  plugins e extensões
   a  agentes                   o  rotinas
   k  comandos das extensões    v  Markdown: ler/editar
@@ -78,7 +87,7 @@ depois de desligar.
 const TAB_COLORS: [Color; 6] =
     [Color::Red, Color::Green, Color::Yellow, Color::Blue, Color::Magenta, Color::Cyan];
 
-const LEADER_HINT: &str = " w workspace · t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
+const LEADER_HINT: &str = " h início · l cofre · w workspace · t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
 
 enum Tab {
     Term(Term),
@@ -102,6 +111,27 @@ enum Prompt {
     OpenPath,
     NewFile,
     RenameFile,
+    /// Senha do cofre; o segundo campo diz se depois abre a lista de grupos.
+    Unlock(String, bool),
+    NewVault,
+    NewVaultPass(String),
+    /// Repetição da senha do cofre novo: (cofre, senha digitada antes).
+    NewVaultPass2(String, String),
+    NewGroup(String),
+    /// Nome do segredo novo: (cofre, grupo).
+    SecretName(String, String),
+    /// Valor do segredo: (cofre, grupo, nome).
+    SecretValue(String, String, String),
+}
+
+impl Prompt {
+    /// O que é digitado não aparece na tela.
+    fn masked(&self) -> bool {
+        matches!(
+            self,
+            Prompt::Unlock(..) | Prompt::NewVaultPass(_) | Prompt::NewVaultPass2(..) | Prompt::SecretValue(..)
+        )
+    }
 }
 
 enum Mode {
@@ -115,6 +145,11 @@ enum Mode {
     Routines(Vec<Routine>, usize),
     Commands(Vec<ExtCommand>, usize),
     Workspaces(Vec<PathBuf>, usize),
+    Vaults(Vec<String>, usize),
+    /// Grupos de um cofre aberto: (cofre, grupos, seleção).
+    Groups(String, Vec<String>, usize),
+    /// Segredos de um grupo: (cofre, grupo, nomes, seleção, valores à mostra).
+    Secrets(String, String, Vec<String>, usize, bool),
     Help,
 }
 
@@ -152,6 +187,38 @@ struct App {
     cursor: Option<(u16, u16)>,
     /// Arquivo que espera o segundo Delete para ser apagado.
     del: Option<PathBuf>,
+    /// Tela inicial à frente das abas (sem aba aberta ela aparece sempre).
+    home: bool,
+    /// Rodando na janela própria, que desenha os títulos com a fonte fina.
+    pixels: bool,
+    big: Vec<Big>,
+    sessions: Vec<Session>,
+    /// A primeira lista de conversas já chegou.
+    loaded: bool,
+    /// Pede uma nova leitura das conversas.
+    scan: Sender<()>,
+    last_scan: Instant,
+    home_sel: usize,
+    home_top: usize,
+    home_cards: Vec<(Rect, usize)>,
+    home_chips: Vec<(Rect, char)>,
+    home_hit: (u16, u16),
+    /// Conversa a retomar depois da troca de workspace: (código, título).
+    resume: Option<(String, String)>,
+    /// Cofres destrancados nesta execução.
+    vaults: HashMap<String, Vault>,
+    /// Cofre e grupo de segredos das abas novas.
+    pick: Option<(String, String)>,
+}
+
+/// Variáveis do grupo de segredos da aba; `Err` traz o cofre que falta destrancar.
+fn secret_env(vaults: &HashMap<String, Vault>, t: &Term) -> Result<Vec<(String, String)>, String> {
+    let Some((v, g)) = &t.secrets else { return Ok(Vec::new()) };
+    match vaults.get(v) {
+        Some(vault) => Ok(vault.env(g)),
+        None if vault::exists(v) => Err(v.clone()),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// Move a seleção de uma lista; devolve falso se a tecla não é de navegação.
@@ -165,8 +232,9 @@ fn nav(k: &KeyEvent, len: usize, sel: &mut usize) -> bool {
 }
 
 impl App {
-    fn new(root: PathBuf, tx: Sender<Msg>) -> Self {
+    fn new(root: PathBuf, tx: Sender<Msg>, scan: Sender<()>) -> Self {
         let st = state::load(&root);
+        let _ = scan.send(());
         let mut app = App {
             tree: Tree::new(root.clone(), st.expanded.into_iter().collect()),
             root,
@@ -196,15 +264,31 @@ impl App {
             list_hit: None,
             cursor: None,
             del: None,
+            home: false,
+            pixels: false,
+            big: Vec::new(),
+            sessions: Vec::new(),
+            loaded: false,
+            scan,
+            last_scan: Instant::now(),
+            home_sel: 0,
+            home_top: 0,
+            home_cards: Vec::new(),
+            home_chips: Vec::new(),
+            home_hit: (0, 0),
+            resume: None,
+            vaults: HashMap::new(),
+            pick: st.pick,
         };
         for t in st.tabs {
             match t {
-                TabState::Term { name, kind, cwd, claude_id, history, agent, cmds, color } => {
+                TabState::Term { name, kind, cwd, claude_id, history, agent, cmds, color, secrets } => {
                     let id = app.id();
                     let mut t = Term::new(id, name, kind, cwd, claude_id, history);
                     t.agent = agent;
                     t.cmds = cmds;
                     t.color = color;
+                    t.secrets = secrets;
                     app.tabs.push(Tab::Term(t));
                 }
                 TabState::File { path, cy } => {
@@ -218,9 +302,8 @@ impl App {
             }
         }
         app.active = st.active.min(app.tabs.len().saturating_sub(1));
-        if !app.tabs.is_empty() {
-            app.focus = Focus::Main;
-        }
+        // Sem aba aberta quem ocupa a área principal é a tela inicial.
+        app.focus = Focus::Main;
         app
     }
 
@@ -243,6 +326,7 @@ impl App {
                     agent: t.agent.clone(),
                     cmds: t.cmds.clone(),
                     color: t.color,
+                    secrets: t.secrets.clone(),
                 },
                 Tab::File(d) => TabState::File { path: d.path.clone(), cy: d.cy },
                 Tab::Image(i) => TabState::File { path: i.path.clone(), cy: 0 },
@@ -254,6 +338,7 @@ impl App {
             expanded: self.tree.expanded.iter().cloned().collect(),
             sidebar_hidden: !self.sidebar,
             root: self.root.clone(),
+            pick: self.pick.clone(),
         }
     }
 
@@ -269,6 +354,7 @@ impl App {
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
         self.focus = Focus::Main;
+        self.home = false;
     }
 
     fn new_term(&mut self, kind: Kind, agent: Option<String>) {
@@ -281,6 +367,7 @@ impl App {
         let id = self.id();
         let mut t = Term::new(id, name, kind, self.root.clone(), None, Vec::new());
         t.agent = agent;
+        t.secrets = self.pick.clone();
         self.push_tab(Tab::Term(t));
     }
 
@@ -320,6 +407,7 @@ impl App {
                     d.preview = false;
                 }
                 self.focus = Focus::Main;
+                self.home = false;
             }
             None => match self.load(path, edit) {
                 Ok(tab) => self.push_tab(tab),
@@ -347,6 +435,7 @@ impl App {
                 }
                 self.active = i;
                 self.focus = Focus::Main;
+                self.home = false;
             }
             None => self.msg = "nenhum Claude aberto: Ctrl-A c abre um".into(),
         }
@@ -365,6 +454,7 @@ impl App {
                 if !scheduled {
                     self.active = i;
                     self.focus = Focus::Main;
+                    self.home = false;
                     self.msg = "essa rotina ainda está rodando".into();
                 }
                 return;
@@ -381,6 +471,7 @@ impl App {
         if !scheduled {
             self.active = found.unwrap_or(self.tabs.len() - 1);
             self.focus = Focus::Main;
+            self.home = false;
         }
     }
 
@@ -390,6 +481,10 @@ impl App {
             return;
         }
         self.last_tick = Instant::now();
+        if self.show_home() && self.last_scan.elapsed() >= RESCAN {
+            self.last_scan = Instant::now();
+            let _ = self.scan.send(());
+        }
         for r in auto::routines(&self.root) {
             let Some(every) = r.every else { continue };
             let last = self.ran.entry(r.name.clone()).or_insert_with(Instant::now);
@@ -466,6 +561,11 @@ impl App {
                     t.exited();
                 }
             }
+            Msg::Sessions(list) => {
+                self.home_sel = self.home_sel.min(list.len().saturating_sub(1));
+                self.sessions = list;
+                self.loaded = true;
+            }
         }
     }
 
@@ -507,6 +607,9 @@ impl App {
             Mode::Routines(v, s) => Some((v.len(), s)),
             Mode::Commands(v, s) => Some((v.len(), s)),
             Mode::Workspaces(v, s) => Some((v.len(), s)),
+            Mode::Vaults(v, s) => Some((v.len(), s)),
+            Mode::Groups(_, v, s) => Some((v.len(), s)),
+            Mode::Secrets(_, _, v, s, _) => Some((v.len(), s)),
             Mode::Normal | Mode::Leader | Mode::Scroll => None,
         };
         if let Some((len, sel)) = list {
@@ -535,16 +638,20 @@ impl App {
         }
         if y == 0 {
             let middle = m.kind == MouseEventKind::Down(MouseButton::Middle);
-            if let Some(&(_, _, i)) = self.tab_hits.iter().find(|h| x >= h.0 && x < h.1) {
+            if left && x >= self.home_hit.0 && x < self.home_hit.1 {
+                self.go_home();
+            } else if let Some(&(_, _, i)) = self.tab_hits.iter().find(|h| x >= h.0 && x < h.1) {
                 let close = left && i == self.active && x >= self.close_hit.0 && x < self.close_hit.1;
                 if left || middle {
                     self.active = i;
                     self.focus = Focus::Main;
+                    self.home = false;
                 }
                 // Botão direito renomeia a guia; a roda troca a cor dela.
                 if m.kind == MouseEventKind::Down(MouseButton::Right) || wheel != 0 {
                     self.active = i;
                     self.focus = Focus::Main;
+                    self.home = false;
                     let key = if wheel != 0 { 'f' } else { 'r' };
                     self.leader(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
                 }
@@ -575,8 +682,12 @@ impl App {
             return;
         }
         let (cx, cy) = (x - self.main.x, y - self.main.y);
-        if left && !self.tabs.is_empty() {
+        if left {
             self.focus = Focus::Main;
+        }
+        if self.show_home() {
+            self.home_mouse(x, y, left, wheel);
+            return;
         }
         let page = self.page;
         match self.tabs.get_mut(self.active) {
@@ -642,6 +753,11 @@ impl App {
             Mode::Routines(items, sel) => self.routines_key(k, items, sel),
             Mode::Commands(items, sel) => self.commands_key(k, items, sel),
             Mode::Workspaces(items, sel) => self.workspaces_key(k, items, sel),
+            Mode::Vaults(items, sel) => self.vaults_key(k, items, sel),
+            Mode::Groups(vault, items, sel) => self.groups_key(k, vault, items, sel),
+            Mode::Secrets(vault, group, items, sel, shown) => {
+                self.secrets_key(k, vault, group, items, sel, shown)
+            }
             Mode::Scroll => self.scroll_key(k),
             Mode::Leader => self.leader(k),
             Mode::Normal => {
@@ -687,17 +803,32 @@ impl App {
                     }
                 }
             }
-            KeyCode::Char('n') | KeyCode::Right if n > 0 => self.active = (self.active + 1) % n,
-            KeyCode::Char('p') | KeyCode::Left if n > 0 => self.active = (self.active + n - 1) % n,
+            KeyCode::Char('n') | KeyCode::Right if n > 0 => {
+                self.active = (self.active + 1) % n;
+                self.home = false;
+            }
+            KeyCode::Char('p') | KeyCode::Left if n > 0 => {
+                self.active = (self.active + n - 1) % n;
+                self.home = false;
+            }
             KeyCode::Char(c @ '1'..='9') => {
                 let i = c as usize - '1' as usize;
                 if i < n {
                     self.active = i;
                     self.focus = Focus::Main;
+                    self.home = false;
                 }
             }
+            KeyCode::Char('h') => {
+                if self.home {
+                    self.home = false;
+                } else {
+                    self.go_home();
+                }
+            }
+            KeyCode::Char('l') => self.mode = Mode::Vaults(vault::list(), 0),
             KeyCode::Char('e') => {
-                if self.focus == Focus::Main || n == 0 {
+                if self.focus == Focus::Main {
                     self.focus = Focus::Tree;
                     self.sidebar = true;
                     self.tree.rebuild();
@@ -822,12 +953,15 @@ impl App {
                     self.send_to_claude(&p);
                 }
             }
-            KeyCode::Tab if !self.tabs.is_empty() => self.focus = Focus::Main,
+            KeyCode::Tab => self.focus = Focus::Main,
             _ => {}
         }
     }
 
     fn main_key(&mut self, k: KeyEvent) {
+        if self.show_home() {
+            return self.home_key(k);
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match self.tabs.get_mut(self.active) {
             None | Some(Tab::Image(_)) => {}
@@ -835,8 +969,17 @@ impl App {
                 if k.code == KeyCode::PageUp && k.modifiers.contains(KeyModifiers::SHIFT) {
                     self.enter_scroll();
                 } else if !t.alive {
-                    if k.code == KeyCode::Enter {
-                        t.spawn(&self.tx);
+                    // Os segredos entram de novo a cada início; cofre trancado pede a senha.
+                    match (secret_env(&self.vaults, t), k.code) {
+                        (Err(v), KeyCode::Enter) => {
+                            self.mode = Mode::Prompt(Prompt::Unlock(v, false), String::new());
+                        }
+                        (Err(_), KeyCode::Esc) if t.pending() => t.secrets = None,
+                        (Ok(env), KeyCode::Enter) if !t.pending() => {
+                            t.env.extend(env);
+                            t.spawn(&self.tx);
+                        }
+                        _ => {}
                     }
                 } else {
                     t.parser.screen_mut().set_scrollback(0);
@@ -888,6 +1031,83 @@ impl App {
             }
             Prompt::OpenPath => {
                 self.go_to(buf.trim());
+                return;
+            }
+            Prompt::Unlock(name, list) => {
+                match vault::open(&name, &buf) {
+                    Ok(v) => {
+                        self.vaults.insert(name.clone(), v);
+                        if list {
+                            self.open_groups(name, 0);
+                        }
+                    }
+                    Err(e) => self.msg = format!("não abri o cofre: {e}"),
+                }
+                return;
+            }
+            Prompt::NewVault => {
+                let name = buf.trim().to_owned();
+                match vault::valid_name(&name) {
+                    Ok(()) if vault::exists(&name) => self.msg = "já existe um cofre com esse nome".into(),
+                    Ok(()) => self.mode = Mode::Prompt(Prompt::NewVaultPass(name), String::new()),
+                    Err(e) => self.msg = e,
+                }
+                return;
+            }
+            Prompt::NewVaultPass(name) => {
+                if buf.chars().count() < vault::MIN_PASSWORD {
+                    self.msg = format!("a senha precisa de pelo menos {} caracteres", vault::MIN_PASSWORD);
+                } else {
+                    self.mode = Mode::Prompt(Prompt::NewVaultPass2(name, buf), String::new());
+                }
+                return;
+            }
+            Prompt::NewVaultPass2(name, pass) => {
+                if buf != pass {
+                    self.msg = "as senhas não conferem; o cofre não foi criado".into();
+                    return;
+                }
+                match vault::create(&name, &pass) {
+                    Ok(v) => {
+                        self.vaults.insert(name.clone(), v);
+                        self.open_groups(name, 0);
+                    }
+                    Err(e) => self.msg = format!("não criei o cofre: {e}"),
+                }
+                return;
+            }
+            Prompt::NewGroup(name) => {
+                let group = buf.trim().to_owned();
+                match vault::valid_name(&group) {
+                    Ok(()) => {
+                        self.vault_edit(&name, |g| {
+                            g.entry(group.clone()).or_default();
+                        });
+                        self.open_groups(name, 0);
+                        if let Mode::Groups(_, items, sel) = &mut self.mode {
+                            *sel = items.iter().position(|g| *g == group).unwrap_or(0);
+                        }
+                    }
+                    Err(e) => self.msg = e,
+                }
+                return;
+            }
+            Prompt::SecretName(name, group) => {
+                let key = buf.trim().to_owned();
+                match vault::valid_key(&key) {
+                    Ok(()) => self.mode = Mode::Prompt(Prompt::SecretValue(name, group, key), String::new()),
+                    Err(e) => self.msg = e,
+                }
+                return;
+            }
+            Prompt::SecretValue(name, group, key) => {
+                self.vault_edit(&name, |g| {
+                    g.entry(group.clone()).or_default().insert(key.clone(), buf);
+                });
+                self.open_secrets(name, group, 0);
+                if let Mode::Secrets(_, _, items, sel, _) = &mut self.mode {
+                    *sel = items.iter().position(|k| *k == key).unwrap_or(0);
+                }
                 return;
             }
             Prompt::NewFile | Prompt::RenameFile => {
@@ -1106,6 +1326,179 @@ impl App {
         self.mode = Mode::Workspaces(items, sel);
     }
 
+    /// Muda o conteúdo de um cofre aberto e grava na hora.
+    fn vault_edit(&mut self, name: &str, change: impl FnOnce(&mut vault::Groups)) {
+        let Some(v) = self.vaults.get_mut(name) else {
+            self.msg = "o cofre está trancado".into();
+            return;
+        };
+        change(&mut v.groups);
+        if let Err(e) = v.save() {
+            self.msg = format!("não gravei o cofre: {e}");
+        }
+    }
+
+    fn open_groups(&mut self, name: String, sel: usize) {
+        let groups: Vec<String> =
+            self.vaults.get(&name).map(|v| v.groups.keys().cloned().collect()).unwrap_or_default();
+        let sel = sel.min(groups.len().saturating_sub(1));
+        self.mode = Mode::Groups(name, groups, sel);
+    }
+
+    fn open_secrets(&mut self, name: String, group: String, sel: usize) {
+        let keys: Vec<String> = self
+            .vaults
+            .get(&name)
+            .and_then(|v| v.groups.get(&group))
+            .map(|g| g.keys().cloned().collect())
+            .unwrap_or_default();
+        let sel = sel.min(keys.len().saturating_sub(1));
+        self.mode = Mode::Secrets(name, group, keys, sel, false);
+    }
+
+    fn vaults_key(&mut self, k: KeyEvent, mut items: Vec<String>, mut sel: usize) {
+        let prev = self.confirm.take();
+        let name = items.get(sel).cloned();
+        match (k.code, name) {
+            _ if nav(&k, items.len(), &mut sel) => {}
+            (KeyCode::Esc | KeyCode::Char('q'), _) => return,
+            (KeyCode::Char('n'), _) => {
+                self.mode = Mode::Prompt(Prompt::NewVault, String::new());
+                return;
+            }
+            (KeyCode::Enter, Some(name)) => {
+                if self.vaults.contains_key(&name) {
+                    self.open_groups(name, 0);
+                } else {
+                    self.mode = Mode::Prompt(Prompt::Unlock(name, true), String::new());
+                }
+                return;
+            }
+            (KeyCode::Char('t'), Some(name)) => {
+                if self.vaults.remove(&name).is_some() {
+                    self.msg = format!("cofre {name} trancado");
+                }
+            }
+            (KeyCode::Char('d'), Some(name)) => {
+                if !self.vaults.contains_key(&name) {
+                    self.msg = "abra o cofre com a senha antes de apagar".into();
+                } else if prev != Some('d') {
+                    self.confirm = Some('d');
+                    self.msg = format!("apagar o cofre {name} e todos os segredos dele? d de novo confirma");
+                } else {
+                    self.msg = match vault::remove(&name) {
+                        Ok(()) => format!("cofre {name} apagado"),
+                        Err(e) => format!("não apaguei: {e}"),
+                    };
+                    self.vaults.remove(&name);
+                    items = vault::list();
+                    sel = sel.min(items.len().saturating_sub(1));
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Vaults(items, sel);
+    }
+
+    fn groups_key(&mut self, k: KeyEvent, name: String, items: Vec<String>, mut sel: usize) {
+        let prev = self.confirm.take();
+        let group = items.get(sel).cloned();
+        match (k.code, group) {
+            _ if nav(&k, items.len(), &mut sel) => {}
+            (KeyCode::Esc | KeyCode::Char('q'), _) => {
+                let all = vault::list();
+                let at = all.iter().position(|v| *v == name).unwrap_or(0);
+                self.mode = Mode::Vaults(all, at);
+                return;
+            }
+            (KeyCode::Char('n'), _) => {
+                self.mode = Mode::Prompt(Prompt::NewGroup(name), String::new());
+                return;
+            }
+            (KeyCode::Char('v'), Some(group)) => return self.open_secrets(name, group, 0),
+            (KeyCode::Enter | KeyCode::Char(' '), Some(group)) => {
+                let chosen = Some((name.clone(), group.clone()));
+                self.pick = if self.pick == chosen { None } else { chosen };
+                let pick = self.pick.clone();
+                let on_tab = !self.show_home();
+                let running = match self.active_term() {
+                    Some(t) if on_tab => {
+                        t.secrets = pick.clone();
+                        t.alive
+                    }
+                    _ => false,
+                };
+                self.msg = match (pick, running) {
+                    (None, _) => "sem segredos nas próximas abas".into(),
+                    (Some(_), true) => format!(
+                        "segredos {name}/{group}: valem nas próximas abas; nesta, quando ela reiniciar"
+                    ),
+                    (Some(_), false) => format!("segredos {name}/{group}: valem nas próximas abas"),
+                };
+            }
+            (KeyCode::Char('d'), Some(group)) => {
+                if prev != Some('d') {
+                    self.confirm = Some('d');
+                    self.msg = format!("apagar o grupo {group} e os segredos dele? d de novo confirma");
+                } else {
+                    self.vault_edit(&name, |g| {
+                        g.remove(&group);
+                    });
+                    return self.open_groups(name, sel);
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Groups(name, items, sel);
+    }
+
+    fn secrets_key(
+        &mut self,
+        k: KeyEvent,
+        name: String,
+        group: String,
+        items: Vec<String>,
+        mut sel: usize,
+        mut shown: bool,
+    ) {
+        let prev = self.confirm.take();
+        let key = items.get(sel).cloned();
+        match (k.code, key) {
+            _ if nav(&k, items.len(), &mut sel) => {}
+            (KeyCode::Esc | KeyCode::Char('q'), _) => {
+                self.open_groups(name, 0);
+                if let Mode::Groups(_, groups, at) = &mut self.mode {
+                    *at = groups.iter().position(|g| *g == group).unwrap_or(0);
+                }
+                return;
+            }
+            (KeyCode::Char('n'), _) => {
+                self.mode = Mode::Prompt(Prompt::SecretName(name, group), String::new());
+                return;
+            }
+            (KeyCode::Enter, Some(key)) => {
+                self.mode = Mode::Prompt(Prompt::SecretValue(name, group, key), String::new());
+                return;
+            }
+            (KeyCode::Char('v'), _) => shown = !shown,
+            (KeyCode::Char('d'), Some(key)) => {
+                if prev != Some('d') {
+                    self.confirm = Some('d');
+                    self.msg = format!("apagar o segredo {key}? d de novo confirma");
+                } else {
+                    self.vault_edit(&name, |g| {
+                        if let Some(g) = g.get_mut(&group) {
+                            g.remove(&key);
+                        }
+                    });
+                    return self.open_secrets(name, group, sel);
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Secrets(name, group, items, sel, shown);
+    }
+
     fn commands_key(&mut self, k: KeyEvent, items: Vec<ExtCommand>, mut sel: usize) {
         match k.code {
             _ if nav(&k, items.len(), &mut sel) => {}
@@ -1134,16 +1527,39 @@ impl App {
         }
 
         (self.side, self.main) = (side, main);
+        self.big.clear();
         self.draw_tabs(f, bar);
         self.draw_tree(f.buffer_mut(), side);
+        let home = self.show_home();
         let mut cursor = match self.tabs.get_mut(self.active) {
-            None => {
-                f.render_widget(Paragraph::new(HELP), main);
+            _ if home => {
+                self.draw_home(main, f.buffer_mut());
                 None
             }
+            None => None,
             Some(Tab::Term(t)) => {
-                t.ensure(main.height, main.width, &self.tx);
-                render_term(t.parser.screen(), main, f.buffer_mut())
+                // Antes do primeiro início entram os segredos do grupo da aba.
+                let locked = match secret_env(&self.vaults, t) {
+                    Ok(env) if t.pending() => {
+                        t.env.extend(env);
+                        None
+                    }
+                    Ok(_) => None,
+                    Err(v) => Some(v).filter(|_| t.pending()),
+                };
+                match locked {
+                    Some(v) => {
+                        let text = format!(
+                            "\n  Esta aba usa segredos do cofre \"{v}\", que está trancado.\n\n  Enter  digitar a senha do cofre\n  Esc    abrir a aba sem os segredos"
+                        );
+                        f.render_widget(Paragraph::new(text), main);
+                        None
+                    }
+                    None => {
+                        t.ensure(main.height, main.width, &self.tx);
+                        render_term(t.parser.screen(), main, f.buffer_mut())
+                    }
+                }
             }
             Some(Tab::File(d)) => d.draw(main, f.buffer_mut()),
             Some(Tab::Image(i)) => {
@@ -1158,6 +1574,10 @@ impl App {
             cursor = Some(c);
         }
         self.list_hit = self.draw_overlay(f);
+        // Janela aberta por cima: os títulos da tela inicial não podem vazar sobre ela.
+        if self.list_hit.is_some() || matches!(self.mode, Mode::Help) {
+            self.big.clear();
+        }
         self.cursor = cursor;
         if let Some(c) = cursor {
             f.set_cursor_position(c);
@@ -1232,6 +1652,57 @@ impl App {
                     .collect(),
                 *sel,
             ),
+            Mode::Vaults(items, sel) => draw_list(
+                f,
+                " cofres de segredos ",
+                " Enter abre · n novo · t tranca · d apaga · Esc fecha ",
+                "Nenhum cofre ainda.\nAperte n para criar um. Os segredos ficam cifrados com a senha do cofre\nem ~/.config/leve/cofres; sem a senha não há como recuperar.",
+                items
+                    .iter()
+                    .map(|v| {
+                        let open = self.vaults.contains_key(v);
+                        (format!("{v}  {}", if open { "aberto" } else { "trancado" }), !open)
+                    })
+                    .collect(),
+                *sel,
+            ),
+            Mode::Groups(name, items, sel) => {
+                let vault = self.vaults.get(name);
+                let rows = items
+                    .iter()
+                    .map(|g| {
+                        let used = self.pick.as_ref().is_some_and(|(v, p)| v == name && p == g);
+                        let n = vault.and_then(|v| v.groups.get(g)).map_or(0, |g| g.len());
+                        row(format!("{} {g}  {n} segredos", if used { "[x]" } else { "[ ]" }))
+                    })
+                    .collect();
+                draw_list(
+                    f,
+                    &format!(" cofre {name} · grupos "),
+                    " Enter usa nas sessões · v segredos · n novo · d apaga · Esc volta ",
+                    "Nenhum grupo ainda.\nAperte n para criar um (por exemplo: producao, testes).",
+                    rows,
+                    *sel,
+                )
+            }
+            Mode::Secrets(name, group, items, sel, shown) => {
+                let values = self.vaults.get(name).and_then(|v| v.groups.get(group));
+                let rows = items
+                    .iter()
+                    .map(|k| {
+                        let value = values.and_then(|g| g.get(k)).filter(|_| *shown);
+                        row(format!("{k} = {}", value.map_or("••••••••", String::as_str)))
+                    })
+                    .collect();
+                draw_list(
+                    f,
+                    &format!(" {name}/{group} · segredos "),
+                    " n novo · Enter troca o valor · v mostra/esconde · d apaga · Esc volta ",
+                    "Nenhum segredo ainda.\nAperte n: primeiro o nome da variável (ex.: API_KEY), depois o valor.",
+                    rows,
+                    *sel,
+                )
+            }
             Mode::Help => {
                 let area = centered(f.area(), 76, 38);
                 f.render_widget(Clear, area);
@@ -1262,12 +1733,15 @@ impl App {
         let width = |from: usize| -> usize {
             labels[from..=self.active].iter().map(|l| l.chars().count()).sum()
         };
+        // O começo da barra é o botão da tela inicial.
+        const HOME: &str = " ⌂ ";
+        self.home_hit = (area.x, area.x + 3);
         let mut start = 0;
-        while start < self.active && width(start) > area.width as usize {
+        while start < self.active && width(start) + 3 > area.width as usize {
             start += 1;
         }
         self.tab_hits.clear();
-        let mut x = area.x;
+        let mut x = area.x + 3;
         for (i, l) in labels.iter().enumerate().skip(start) {
             let w = l.chars().count() as u16;
             self.tab_hits.push((x, x + w, i));
@@ -1286,7 +1760,7 @@ impl App {
                     Tab::Term(t) if t.color > 0 => TAB_COLORS.get(t.color as usize - 1).copied(),
                     _ => None,
                 };
-                let st = match (i == self.active, color) {
+                let st = match (i == self.active && !self.home, color) {
                     (true, Some(c)) => Style::default().fg(Color::Black).bg(c).add_modifier(Modifier::BOLD),
                     (true, None) => Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
                     (false, Some(c)) => Style::default().fg(c),
@@ -1295,6 +1769,8 @@ impl App {
                 Span::styled(l.as_str(), st)
             })
             .collect();
+        let home = if self.show_home() { Modifier::REVERSED | Modifier::BOLD } else { Modifier::DIM };
+        spans.insert(0, Span::styled(HOME, Style::default().add_modifier(home)));
         spans.push(Span::raw(" + "));
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
@@ -1342,18 +1818,28 @@ impl App {
         let mut cursor = None;
         let left = match &self.mode {
             Mode::Prompt(kind, b) => {
-                let label = match kind {
-                    Prompt::Rename => "nome da sessão",
-                    Prompt::Find => "buscar",
-                    Prompt::NewSkill => "nome da skill nova",
-                    Prompt::AddPlugin => "endereço git do plugin ou extensão",
-                    Prompt::NewAgent => "nome do agente novo",
-                    Prompt::NewRoutine => "nome da rotina nova",
-                    Prompt::OpenPath => "pasta do projeto",
-                    Prompt::NewFile => "novo arquivo (termine com / para criar pasta)",
-                    Prompt::RenameFile => "novo nome",
+                let label: String = match kind {
+                    Prompt::Rename => "nome da sessão".into(),
+                    Prompt::Find => "buscar".into(),
+                    Prompt::NewSkill => "nome da skill nova".into(),
+                    Prompt::AddPlugin => "endereço git do plugin ou extensão".into(),
+                    Prompt::NewAgent => "nome do agente novo".into(),
+                    Prompt::NewRoutine => "nome da rotina nova".into(),
+                    Prompt::OpenPath => "pasta do projeto".into(),
+                    Prompt::NewFile => "novo arquivo (termine com / para criar pasta)".into(),
+                    Prompt::RenameFile => "novo nome".into(),
+                    Prompt::Unlock(v, _) => format!("senha do cofre {v}"),
+                    Prompt::NewVault => "nome do cofre novo".into(),
+                    Prompt::NewVaultPass(v) => {
+                        format!("senha do cofre {v} (mínimo {} caracteres)", vault::MIN_PASSWORD)
+                    }
+                    Prompt::NewVaultPass2(v, _) => format!("repita a senha do cofre {v}"),
+                    Prompt::NewGroup(v) => format!("nome do grupo novo no cofre {v}"),
+                    Prompt::SecretName(_, g) => format!("nome da variável no grupo {g} (ex.: API_KEY)"),
+                    Prompt::SecretValue(_, _, k) => format!("valor de {k}"),
                 };
-                let text = format!(" {label}: {b}");
+                let typed = if kind.masked() { "•".repeat(b.chars().count()) } else { b.clone() };
+                let text = format!(" {label}: {typed}");
                 cursor = Some((area.x + text.chars().count() as u16, area.y));
                 text
             }
@@ -1362,6 +1848,9 @@ impl App {
             _ if !self.msg.is_empty() => format!(" {}", self.msg),
             _ if self.focus != Focus::Main => {
                 format!(" leve {} · Ctrl-A ? ajuda", env!("CARGO_PKG_VERSION"))
+            }
+            _ if self.show_home() => {
+                " ↑↓ escolhe · Enter continua a conversa · r atualiza · Ctrl-A ? ajuda".into()
             }
             _ => match self.tabs.get(self.active) {
                 Some(Tab::File(d)) if d.preview => {
@@ -1374,17 +1863,25 @@ impl App {
                     if d.readonly { " · somente leitura" } else { "" }
                 ),
                 Some(Tab::Image(i)) => format!(" imagem {} x {}", i.size().0, i.size().1),
-                // O código serve para continuar a mesma conversa fora do leve.
-                Some(Tab::Term(Term { kind: Kind::Claude, claude_id: Some(id), .. })) => {
-                    format!(" continuar esta conversa: claude --resume {id}")
+                Some(Tab::Term(t)) => {
+                    // O código serve para continuar a mesma conversa fora do leve.
+                    let mut s = match (t.kind, &t.claude_id) {
+                        (Kind::Claude, Some(id)) => format!(" continuar esta conversa: claude --resume {id}"),
+                        _ => " Ctrl-A ? ajuda".into(),
+                    };
+                    if let Some((v, g)) = &t.secrets {
+                        s.push_str(&format!(" · segredos {v}/{g}"));
+                    }
+                    s
                 }
                 _ => " Ctrl-A ? ajuda".into(),
             },
         };
         buf.set_stringn(area.x, area.y, &left, area.width as usize, st);
+        let version = env!("CARGO_PKG_VERSION");
         let right = match ram_mb() {
-            Some(mb) => format!("RAM {mb} MB · {} ", self.root.display()),
-            None => format!("{} ", self.root.display()),
+            Some(mb) => format!("leve {version} · RAM {mb} MB · {} ", self.root.display()),
+            None => format!("leve {version} · {} ", self.root.display()),
         };
         let (lw, rw) = (left.chars().count(), right.chars().count());
         if lw + rw + 2 <= area.width as usize {
@@ -1479,9 +1976,18 @@ fn housekeeping(app: &mut App, last_save: &mut Instant) {
     if let Some(path) = app.switch.take() {
         // Os terminais do workspace anterior terminam; o estado dele fica salvo.
         app.save();
-        let next_id = app.next_id;
-        *app = App::new(path, app.tx.clone());
-        app.next_id = next_id;
+        let mut next = App::new(path, app.tx.clone(), app.scan.clone());
+        next.next_id = app.next_id;
+        next.pixels = app.pixels;
+        // Cofres abertos e conversas já lidas valem para qualquer workspace.
+        next.vaults = std::mem::take(&mut app.vaults);
+        next.sessions = std::mem::take(&mut app.sessions);
+        next.loaded = app.loaded;
+        let resume = app.resume.take();
+        *app = next;
+        if let Some((id, title)) = resume {
+            app.resume_here(id, &title);
+        }
     }
     app.tick();
     if app.dirty && last_save.elapsed() >= AUTOSAVE {
@@ -1542,12 +2048,7 @@ fn main() {
         }
     };
     let (tx, rx) = mpsc::channel();
-    // Aberto sem pasta e fora de um projeto (pelo ícone, por exemplo): pergunta qual.
-    let ask = folder.is_none() && state::home().is_some_and(|h| h == root);
-    let mut app = App::new(root, tx.clone());
-    if ask {
-        app.mode = Mode::Workspaces(state::workspaces(), 0);
-    }
+    let mut app = App::new(root, tx.clone(), sessions::start(tx.clone()));
     if window {
         #[cfg(feature = "janela")]
         if let Err(e) = janela::run(app, rx) {

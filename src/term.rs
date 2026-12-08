@@ -14,6 +14,8 @@ pub enum Msg {
     Input(Event),
     Output(u64, Vec<u8>),
     Exited(u64),
+    /// Lista nova das conversas recentes do Claude, para a tela inicial.
+    Sessions(Vec<crate::sessions::Session>),
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -40,6 +42,8 @@ pub struct Term {
     pub cmds: Vec<String>,
     /// Cor da guia: 0 é sem cor.
     pub color: u8,
+    /// Cofre e grupo cujos segredos entram como variáveis de ambiente.
+    pub secrets: Option<(String, String)>,
     input_start: Option<(u16, u16)>,
     /// Enter já foi apertado: guardar o comando quando a quebra de linha voltar.
     capture: Option<(u16, u16)>,
@@ -55,10 +59,7 @@ fn nz(v: u16) -> NonZeroU16 {
 }
 
 fn claude_session_exists(id: &str) -> bool {
-    let base = std::env::var_os("CLAUDE_CONFIG_DIR")
-        .map(PathBuf::from)
-        .or_else(|| crate::state::home().map(|h| h.join(".claude")));
-    let Some(base) = base else { return false };
+    let Some(base) = crate::sessions::claude_home() else { return false };
     let Ok(projects) = std::fs::read_dir(base.join("projects")) else { return false };
     projects.flatten().any(|p| p.path().join(format!("{id}.jsonl")).is_file())
 }
@@ -86,6 +87,7 @@ impl Term {
             agent: None,
             cmds: Vec::new(),
             color: 0,
+            secrets: None,
             input_start: None,
             capture: None,
             started: false,
@@ -94,6 +96,11 @@ impl Term {
             writer: None,
             child: None,
         }
+    }
+
+    /// O processo ainda não foi iniciado nenhuma vez.
+    pub fn pending(&self) -> bool {
+        !self.started
     }
 
     pub fn ensure(&mut self, rows: u16, cols: u16, tx: &Sender<Msg>) {

@@ -28,6 +28,8 @@ use crate::term::Msg;
 use crate::{housekeeping, App, AUTOSAVE};
 
 const FONT: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+/// Fonte fina dos títulos da tela inicial.
+const LIGHT: &[u8] = include_bytes!("../assets/DejaVuSans-ExtraLight.ttf");
 const ICON: &[u8] = include_bytes!("../assets/leve.png");
 const FONT_PT: f32 = 15.0;
 const BG: u32 = 0x1b1d23;
@@ -120,6 +122,9 @@ struct Gui {
     screen: Option<Screen>,
     font: fontdue::Font,
     glyphs: HashMap<char, Glyph>,
+    light: fontdue::Font,
+    /// Letras da fonte fina, por letra e tamanho.
+    titles: HashMap<(char, u32), Glyph>,
     zoom: f32,
     px: f32,
     cw: usize,
@@ -143,6 +148,7 @@ impl Gui {
         self.ch = line.ceil().max(1.0) as usize;
         self.cw = self.font.metrics('M', self.px).advance_width.ceil().max(1.0) as usize;
         self.glyphs.clear();
+        self.titles.clear();
     }
 
     fn fit(&mut self) {
@@ -308,16 +314,27 @@ impl Gui {
     }
 
     fn paint(&mut self) {
-        if self.term.draw(|f| self.app.draw(f)).is_err() {
-            return;
-        }
-        let cursor = self.app.cursor;
-        let (cw, ch, ascent) = (self.cw, self.ch, self.ascent);
-        let area = self.term.backend().buffer().area;
         let Some((sw, sh)) = self.screen.as_ref().map(|s| (s.w, s.h)) else { return };
         if sw == 0 || sh == 0 {
             return;
         }
+        let Some(px) = self.raster(sw, sh) else { return };
+        let Some(s) = &mut self.screen else { return };
+        if let Ok(mut frame) = s.surface.buffer_mut() {
+            if frame.len() == px.len() {
+                frame.copy_from_slice(&px);
+                s.window.pre_present_notify();
+                let _ = frame.present();
+            }
+        }
+    }
+
+    /// Desenha a interface em pixels: a grade de letras e, por cima, os títulos.
+    fn raster(&mut self, sw: usize, sh: usize) -> Option<Vec<u32>> {
+        self.term.draw(|f| self.app.draw(f)).ok()?;
+        let cursor = self.app.cursor;
+        let (cw, ch, ascent) = (self.cw, self.ch, self.ascent);
+        let area = self.term.backend().buffer().area;
         let mut px = vec![BG; sw * sh];
         let rect = |px: &mut [u32], x0: usize, y0: usize, w: usize, h: usize, color: u32| {
             for y in y0..(y0 + h).min(sh) {
@@ -391,14 +408,45 @@ impl Gui {
                 }
             }
         }
-        let Some(s) = &mut self.screen else { return };
-        if let Ok(mut frame) = s.surface.buffer_mut() {
-            if frame.len() == px.len() {
-                frame.copy_from_slice(&px);
-                s.window.pre_present_notify();
-                let _ = frame.present();
+        for b in &self.app.big {
+            let rows = b.rows as usize * ch;
+            let size = (rows as f32 * if b.rows == 1 { 0.9 } else { 0.72 }).round();
+            let (asc, desc) = self
+                .light
+                .horizontal_line_metrics(size)
+                .map_or((size, 0.0), |m| (m.ascent, m.descent));
+            let base = b.y as f32 * ch as f32 + (rows as f32 - (asc - desc)) / 2.0 + asc;
+            let fg = rgb(b.fg, FG);
+            let end = ((b.x + b.max) as usize * cw).min(sw) as f32;
+            let mut pen = b.x as f32 * cw as f32;
+            for c in b.text.chars() {
+                let m = self.light.metrics(c, size);
+                if pen + m.advance_width > end {
+                    break;
+                }
+                let light = &self.light;
+                let g = self.titles.entry((c, size as u32)).or_insert_with(|| {
+                    let (m, cover) = light.rasterize(c, size);
+                    Glyph { w: m.width, h: m.height, x: m.xmin, y: m.ymin, cover }
+                });
+                let (gx, gy) = (pen.round() as i32 + g.x, base.round() as i32 - g.h as i32 - g.y);
+                for row in 0..g.h {
+                    let py = gy + row as i32;
+                    if py < 0 || py as usize >= sh {
+                        continue;
+                    }
+                    for col in 0..g.w {
+                        let (a, pxx) = (g.cover[row * g.w + col] as u32, gx + col as i32);
+                        if a > 0 && pxx >= 0 && (pxx as usize) < sw {
+                            let i = py as usize * sw + pxx as usize;
+                            px[i] = blend(px[i], fg, a);
+                        }
+                    }
+                }
+                pen += m.advance_width;
             }
         }
+        Some(px)
     }
 }
 
@@ -551,7 +599,8 @@ impl ApplicationHandler<Msg> for Gui {
     }
 }
 
-pub fn run(app: App, rx: Receiver<Msg>) -> Result<(), String> {
+pub fn run(mut app: App, rx: Receiver<Msg>) -> Result<(), String> {
+    app.pixels = true;
     // Programas abertos dentro do leve podem usar cores de 24 bits.
     std::env::set_var("COLORTERM", "truecolor");
     let el = EventLoop::<Msg>::with_user_event().build().map_err(|e| e.to_string())?;
@@ -565,6 +614,7 @@ pub fn run(app: App, rx: Receiver<Msg>) -> Result<(), String> {
         }
     });
     let font = fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default())?;
+    let light = fontdue::Font::from_bytes(LIGHT, fontdue::FontSettings::default())?;
     let term = Terminal::new(TestBackend::new(80, 24)).map_err(|e| e.to_string())?;
     let mut gui = Gui {
         app,
@@ -572,6 +622,8 @@ pub fn run(app: App, rx: Receiver<Msg>) -> Result<(), String> {
         screen: None,
         font,
         glyphs: HashMap::new(),
+        light,
+        titles: HashMap::new(),
         zoom: 1.0,
         px: FONT_PT,
         cw: 8,

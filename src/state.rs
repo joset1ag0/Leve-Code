@@ -21,6 +21,9 @@ pub enum TabState {
         /// Cor da guia: 0 é sem cor.
         #[serde(default)]
         color: u8,
+        /// Cofre e grupo de segredos da aba (só os nomes; os valores ficam no cofre).
+        #[serde(default)]
+        secrets: Option<(String, String)>,
     },
     File {
         path: PathBuf,
@@ -37,6 +40,9 @@ pub struct State {
     /// Pasta deste estado, para o seletor de workspaces listar.
     #[serde(default)]
     pub root: PathBuf,
+    /// Cofre e grupo de segredos que as abas novas deste workspace usam.
+    #[serde(default)]
+    pub pick: Option<(String, String)>,
 }
 
 pub fn home() -> Option<PathBuf> {
@@ -50,7 +56,7 @@ pub fn config() -> Option<PathBuf> {
     Some(base.join("leve"))
 }
 
-fn state_dir() -> Option<PathBuf> {
+pub fn state_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".local").join("state")))?;

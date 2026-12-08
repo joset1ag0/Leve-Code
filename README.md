@@ -4,7 +4,7 @@
 
 Editor de terminal leve, com Claude Code embutido. O mascote é a seriema, a ave corredora do cerrado.
 
-Um binário único de menos de 5 MB, com janela própria, que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
+Um binário único de cerca de 5 MB, com janela própria, que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
 
 ```
  1:README.md  2:build  3:claude 1
@@ -18,6 +18,8 @@ Um binário único de menos de 5 MB, com janela própria, que junta árvore de p
 ## O que faz
 
 - **Janela própria**, escrita em Rust, com a fonte embutida: não depende de nenhum terminal instalado. Dentro de um terminal (ou por SSH), o mesmo `leve` roda ali mesmo.
+- **Tela inicial** com as conversas recentes do Claude Code, de qualquer projeto, cada uma com um resumo que o próprio leve pede ao Claude e mantém em dia. Um clique continua a conversa.
+- **Cofre de segredos:** senhas e chaves guardadas cifradas no seu computador, em grupos. O grupo escolhido entra como variáveis de ambiente nos terminais e no Claude, no lugar de um arquivo `.env`.
 - **Mouse:** clique em aba, arquivo, pasta, lista e no texto; a roda rola; × fecha a aba e + abre um terminal.
 - **Árvore de pastas** na lateral: abrir, criar, renomear e apagar arquivos.
 - **Abas de arquivo** com edição, salvar, busca e cores para as linguagens mais usadas.
@@ -48,7 +50,7 @@ cargo build --release
 cp target/release/leve ~/.local/bin/
 ```
 
-Para servidores sem tela há um binário estático, só de terminal (1,7 MB), que roda em qualquer Linux da mesma arquitetura. Ele está em cada versão publicada como `leve-x86_64-linux-terminal`, ou compile:
+Para servidores sem tela há um binário estático, só de terminal (1,8 MB), que roda em qualquer Linux da mesma arquitetura. Ele está em cada versão publicada como `leve-x86_64-linux-terminal`, ou compile:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
@@ -59,7 +61,7 @@ O Claude Code é opcional: sem ele instalado, só a aba do Claude deixa de funci
 
 ## Usar
 
-Pelo ícone, o leve abre na janela própria e pergunta qual workspace abrir. Pelo terminal:
+Pelo ícone, o leve abre na janela própria, na tela inicial. Pelo terminal:
 
 ```bash
 leve              # roda no terminal atual, na pasta atual
@@ -69,20 +71,22 @@ leve --janela     # abre a janela própria
 
 Na janela: arrastar o mouse seleciona e já copia; Ctrl-Shift-V cola (numa aba de arquivo, Ctrl-V também); Ctrl `+`, Ctrl `-` e Ctrl `0` mudam o tamanho da letra. Rodando dentro de outro terminal, a seleção de texto é a dele, segurando Shift.
 
-A barra de baixo mostra quanta memória o leve está usando, e Ctrl-A `?` mostra a versão. Numa aba do Claude, ela mostra o comando para continuar a mesma conversa fora do leve (`claude --resume <código>`).
+A barra de baixo mostra a versão do leve e quanta memória ele está usando (Ctrl-A `?` também mostra a versão). Numa aba do Claude, ela mostra o comando para continuar a mesma conversa fora do leve (`claude --resume <código>`).
 
 ```bash
 leve            # abre na pasta atual
 leve ~/projeto  # abre em outra pasta
 ```
 
-Aberto sem pasta e fora de um projeto, como acontece pelo ícone, o leve pergunta qual workspace abrir: lista as pastas já usadas, da mais recente para a mais antiga, e aceita um caminho novo. A mesma lista abre a qualquer momento com Ctrl-A `w`.
+Ctrl-A `w` (ou o botão "workspaces" da tela inicial) lista as pastas já usadas, da mais recente para a mais antiga, e aceita um caminho novo.
 
 **Ctrl-A** é a tecla de comando. Depois dela:
 
 | Tecla | Faz |
 |---|---|
 | `w` | trocar de workspace (a pasta do projeto) |
+| `h` | tela inicial, com as conversas recentes |
+| `l` | cofres de segredos |
 | `t` | novo terminal |
 | `f` | trocar a cor da guia do terminal |
 | `c` | novo Claude Code |
@@ -110,6 +114,43 @@ Aberto sem pasta e fora de um projeto, como acontece pelo ícone, o leve pergunt
 **No arquivo:** Ctrl-S salva, Ctrl-F busca (Enter com o campo vazio repete a última busca).
 
 **Rolando o terminal:** setas e PgUp/PgDn movem, `g` vai ao topo, qualquer outra tecla volta ao fim.
+
+## Tela inicial
+
+Sem aba aberta, ou com Ctrl-A `h` (ou o ⌂ no começo da barra de abas), o leve mostra as últimas conversas do Claude Code de todos os projetos, lidas de `~/.claude/projects`. Cada cartão traz o título, a pasta, há quanto tempo foi e um resumo.
+
+Setas escolhem e Enter (ou um clique) continua a conversa: o leve abre uma aba com `claude --resume <código>`. Se a conversa é de outra pasta, ele troca de workspace antes. `r` relê a lista; com a tela aberta ela se atualiza sozinha a cada 30 segundos.
+
+O resumo é feito pelo próprio Claude Code, em segundo plano (`claude -p` com o modelo Haiku, sem ferramentas e sem gravar conversa nova), a partir do fim da conversa. Ele é refeito quando a conversa muda e fica parada por 2 minutos. Só as 8 conversas mais recentes ganham resumo; as outras mostram o último pedido. Cada resumo consome um pouco do seu plano do Claude. Os resumos ficam em `~/.local/state/leve/resumos`.
+
+Conversas disparadas por programa (`claude -p`, como as rotinas agendadas) não aparecem.
+
+## Cofre de segredos
+
+Um cofre guarda senhas, chaves de API e outros segredos em um arquivo cifrado, em `~/.config/leve/cofres/<nome>.cofre`. Dentro dele os segredos ficam em **grupos** (por exemplo `producao` e `testes`), e cada segredo é uma variável: `API_KEY`, `DATABASE_URL`.
+
+Ctrl-A `l` abre a lista de cofres:
+
+| Onde | Tecla | Faz |
+|---|---|---|
+| cofres | `n` | cria um cofre (nome e senha, pedida duas vezes) |
+| cofres | Enter | abre o cofre (pede a senha) e mostra os grupos |
+| cofres | `t` | tranca o cofre de novo |
+| grupos | `n` | cria um grupo |
+| grupos | Enter | usa o grupo nas sessões (Enter de novo desliga) |
+| grupos | `v` | mostra os segredos do grupo |
+| segredos | `n` | segredo novo: primeiro o nome, depois o valor |
+| segredos | Enter | troca o valor |
+| segredos | `v` | mostra ou esconde os valores |
+| qualquer lista | `d` duas vezes | apaga o item |
+
+O grupo em uso aparece no botão "segredos" da tela inicial. As abas de terminal e do Claude abertas depois disso, inclusive as conversas retomadas pela tela inicial, nascem com os segredos do grupo como variáveis de ambiente. Uma aba que já estava rodando só recebe os segredos quando reiniciar. A escolha fica guardada por workspace e por aba, só com os nomes do cofre e do grupo; os valores nunca saem do cofre para o estado salvo.
+
+O cofre fica aberto até fechar o leve. Ao reabrir, a aba que usa segredos espera a senha do cofre antes de iniciar (Esc abre sem eles).
+
+A senha do cofre não é gravada em lugar nenhum. Dela sai a chave (Argon2id) que cifra o conteúdo (AES-256-GCM). **Senha esquecida não tem recuperação.**
+
+Cuidados: um segredo entregue como variável de ambiente pode ser lido por qualquer programa daquela aba, inclusive pelo Claude. E o texto dos terminais é guardado para a próxima sessão: se você mandar imprimir um segredo (`echo $API_KEY`), ele fica no estado salvo.
 
 ## Memória das sessões
 
@@ -190,7 +231,7 @@ Um plugin ou extensão é código de terceiros rodando nos seus terminais e no C
 ## Limites
 
 - Não tem desfazer.
-- A janela usa uma fonte embutida (DejaVu Sans Mono): emoji e alguns símbolos raros não aparecem.
+- A janela usa fontes embutidas (DejaVu Sans Mono e, nos títulos, DejaVu Sans ExtraLight): emoji e alguns símbolos raros não aparecem.
 - No editor não há seleção com o teclado; copiar é arrastando o mouse.
 - As cores vêm de regras simples (comentário, texto, número, palavra-chave); não é uma análise completa da linguagem.
 - Arquivos de texto acima de 5 MB e binários que não são imagem não abrem; arquivo que não é UTF-8 abre somente para leitura.
@@ -217,9 +258,12 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/skills.rs` | biblioteca de skills |
 | `src/plugins.rs` | plugins e extensões |
 | `src/state.rs` | estado salvo em disco |
+| `src/home.rs` | tela inicial |
+| `src/sessions.rs` | conversas recentes do Claude e os resumos |
+| `src/vault.rs` | cofres de segredos |
 
 ## Licença
 
 [MIT](LICENSE).
 
-A fonte embutida na janela é a DejaVu Sans Mono, distribuída sob a licença própria dela, em [assets/DejaVuSansMono-LICENCA.txt](assets/DejaVuSansMono-LICENCA.txt).
+As fontes embutidas na janela são a DejaVu Sans Mono e a DejaVu Sans ExtraLight, distribuídas sob a licença própria delas, em [assets/DejaVu-LICENCA.txt](assets/DejaVu-LICENCA.txt).
