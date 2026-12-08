@@ -81,6 +81,26 @@ impl Form {
                 "A senha não é gravada. O cofre fica aberto até você fechar o leve.",
                 vec![("Senha do cofre", true)],
             ),
+            Prompt::Wake => (
+                "Quando o assistente acorda".into(),
+                "Vale para esta pasta de trabalho. Cada despertar gasta um pouco do seu plano do Claude.",
+                vec![
+                    ("Acorda a cada (ex.: 2m, 30m, 1h; vazio = nunca)", false),
+                    ("Dorme entre (ex.: 22:00-07:00; vazio = não dorme)", false),
+                    ("Acordar também com o leve fechado: sim ou não", false),
+                ],
+            ),
+            Prompt::Access => (
+                "Acesso de outros agentes".into(),
+                "MCP do assistente em http://127.0.0.1:PORTA/mcp. O token fica no cofre (grupo leve-mcp) e só vale com ele aberto.",
+                vec![
+                    ("Ligado: sim ou não", false),
+                    ("Cofre que guarda o token (precisa estar aberto)", false),
+                    ("Porta", false),
+                    ("Origens de navegador liberadas: * para todas, ou uma lista com vírgulas", false),
+                    ("Pastas de trabalho liberadas, separadas por vírgula", false),
+                ],
+            ),
             Prompt::ResetVault(v) => (
                 format!("Redefinir o cofre {v}"),
                 "Sem a senha não há como recuperar os segredos. Redefinir APAGA tudo o que está neste cofre e cria um vazio, com a senha nova.",
@@ -231,6 +251,66 @@ impl App {
                 self.vaults.insert(name.clone(), opened);
                 if *list {
                     self.open_groups(name.clone(), 0);
+                }
+                return Ok(());
+            }
+            #[cfg(not(unix))]
+            Prompt::Access | Prompt::Wake => return Err("só em Linux e macOS".into()),
+            #[cfg(unix)]
+            Prompt::Wake => {
+                use crate::assist;
+                let every = match first.trim() {
+                    "" => 0,
+                    t => crate::auto::seconds(t).filter(|s| *s >= 60).ok_or("escreva o intervalo assim: 2m, 30m, 1h (mínimo 1m)")?,
+                };
+                let sleep = assist::parse_sleep(&v[1])?;
+                let closed = matches!(v[2].trim().to_lowercase().as_str(), "sim" | "s");
+                let cfg = assist::Cfg { every, sleep, closed };
+                self.assist = cfg.clone();
+                assist::save(&self.root, &cfg)?;
+                self.msg = match (every, closed) {
+                    (0, _) => "o assistente não acorda sozinho nesta pasta".into(),
+                    (_, true) => format!("o assistente acorda a cada {}, também com o leve fechado", first.trim()),
+                    (_, false) => format!("o assistente acorda a cada {}, com o leve aberto", first.trim()),
+                };
+                return Ok(());
+            }
+            #[cfg(unix)]
+            Prompt::Access => {
+                use crate::web;
+                let on = matches!(first.trim().to_lowercase().as_str(), "sim" | "s" | "ligado");
+                let list = |text: &str| -> Vec<String> {
+                    text.split(',').map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).collect()
+                };
+                let vault_name = v[1].trim().to_owned();
+                let port: u16 = v[2].trim().parse().ok().filter(|p| *p >= 1024).ok_or("a porta é um número de 1024 a 65535")?;
+                let mut folders = Vec::new();
+                for f in list(&v[4]) {
+                    let path = std::fs::canonicalize(&f).map_err(|_| format!("não achei a pasta {f}"))?;
+                    folders.push(path);
+                }
+                if on && folders.is_empty() {
+                    return Err("libere pelo menos uma pasta de trabalho".into());
+                }
+                if on {
+                    let Some(vt) = self.vaults.get_mut(&vault_name) else {
+                        return Err(format!("abra o cofre {vault_name} antes (Ctrl-A l): é ele que guarda o token"));
+                    };
+                    let group = vt.groups.entry(web::GROUP.into()).or_default();
+                    if !group.contains_key(web::KEY) {
+                        group.insert(web::KEY.into(), web::new_token());
+                        vt.save()?;
+                    }
+                }
+                let access = web::Access { on, vault: vault_name.clone(), port, origins: list(&v[3]), folders };
+                web::save(&access)?;
+                self.access = Some(access);
+                if on {
+                    web::listen(port, self.tx.clone())?;
+                    self.msg = format!("acesso ligado em http://127.0.0.1:{port}/mcp · o token está no cofre {vault_name}, grupo {}", web::GROUP);
+                } else {
+                    web::stop();
+                    self.msg = "acesso externo desligado".into();
                 }
                 return Ok(());
             }

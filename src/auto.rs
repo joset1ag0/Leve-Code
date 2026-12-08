@@ -98,7 +98,7 @@ pub struct Routine {
     pub prompt: String,
 }
 
-fn seconds(text: &str) -> Option<u64> {
+pub fn seconds(text: &str) -> Option<u64> {
     let t = text.trim();
     let (num, unit) = t.split_at(t.len().checked_sub(1)?);
     let mult = match unit {

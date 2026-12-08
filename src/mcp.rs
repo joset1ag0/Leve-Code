@@ -41,7 +41,7 @@ pub fn claude_config() -> Option<String> {
     )
 }
 
-fn tools() -> Value {
+pub(crate) fn tools() -> Value {
     let text = |desc: &str| json!({ "type": "string", "description": desc });
     let tool = |name: &str, desc: &str, props: Value, required: &[&str]| {
         json!({
@@ -121,6 +121,24 @@ fn tools() -> Value {
             &[],
         ),
         tool(
+            "memoria_lembrar",
+            "Grava uma anotação na memória do leve, que passa de uma conversa para a outra. Uma frase completa por anotação. Nunca grave senha, chave ou token.",
+            json!({ "texto": text("O que lembrar."), "geral": { "type": "boolean", "description": "Verdadeiro se vale para todos os projetos da pessoa; falso (padrão) se é deste projeto." } }),
+            &["texto"],
+        ),
+        tool(
+            "memoria_buscar",
+            "Procura nas anotações da memória (do projeto e geral) por palavras, sem ligar para acento e valendo começo de palavra. Sem texto, devolve todas. Cada linha vem com [memória número], que é o que memoria_esquecer usa.",
+            json!({ "texto": text("Palavras a procurar; vazio para ver tudo.") }),
+            &[],
+        ),
+        tool(
+            "memoria_esquecer",
+            "Apaga uma anotação da memória, pelo número que memoria_buscar mostrou. Use quando a anotação deixou de valer ou a pessoa pediu.",
+            json!({ "numero": { "type": "integer", "description": "Número da anotação." }, "geral": { "type": "boolean", "description": "Verdadeiro se a anotação é da memória geral." } }),
+            &["numero"],
+        ),
+        tool(
             "extensao_rodar",
             "Roda um comando de uma extensão instalada no leve e devolve o que ele escreveu. É por aqui que se usam as extensões: salvar e listar links, anotar e buscar na memória do projeto, e o que mais estiver instalado. Os comandos de cada extensão aparecem em leve_estado, no campo comandos. Roda sem teclado: passe em argumentos tudo o que o comando perguntaria (para salvar um link, o endereço e depois o título).",
             json!({
@@ -136,7 +154,28 @@ fn tools() -> Value {
 /// Repassa a chamada ao leve aberto e devolve (deu certo, texto).
 fn forward(tool: &str, args: &Value) -> (bool, String) {
     let closed = (false, "o leve não está aberto, ou esta aba não foi aberta por ele".to_owned());
-    let Some(path) = std::env::var_os("LEVE_SOCK") else { return closed };
+    let Some(path) = std::env::var_os("LEVE_SOCK") else {
+        // Sem editor (o assistente acordou sozinho), a memória funciona direto nos arquivos.
+        let root = std::env::var_os("LEVE_ROOT").map(PathBuf::from).or_else(|| std::env::current_dir().ok());
+        let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        let general = args.get("geral").and_then(Value::as_bool).unwrap_or(false);
+        let done = match (root, tool) {
+            (Some(root), "memoria_lembrar") => crate::memory::add(&root, general, &s("texto")),
+            (Some(root), "memoria_buscar") => {
+                let found = crate::memory::find(&root, &s("texto"));
+                Ok(if found.is_empty() { "nenhuma anotação".into() } else { crate::memory::show(&found) })
+            }
+            (Some(root), "memoria_esquecer") => {
+                let n = args.get("numero").and_then(Value::as_u64).unwrap_or(0) as usize;
+                crate::memory::remove(&root, general, n)
+            }
+            _ => return closed,
+        };
+        return match done {
+            Ok(text) => (true, text),
+            Err(text) => (false, text),
+        };
+    };
     let Ok(mut stream) = UnixStream::connect(path) else { return closed };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(135)));
     if writeln!(stream, "{}", json!({ "tool": tool, "args": args })).is_err() {
@@ -334,6 +373,7 @@ impl App {
     /// Atende uma ferramenta do MCP interno.
     pub(crate) fn ctl(&mut self, tool: &str, a: &Value) -> Result<String, String> {
         let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
+        let flag = |k: &str| a.get(k).and_then(Value::as_bool).unwrap_or(false);
         let typing = matches!(self.mode, Mode::Form(_));
         let busy = || Err("a pessoa está preenchendo um formulário na tela; tente de novo depois".to_owned());
         match tool {
@@ -382,6 +422,18 @@ impl App {
                 }
                 self.ask(Prompt::Unlock(name.clone(), false), String::new());
                 Ok(format!("pedi a senha do cofre {name} na tela; espere a pessoa digitar e confira com leve_estado"))
+            }
+            "memoria_lembrar" => crate::memory::add(&self.root, flag("geral"), &s("texto")),
+            "memoria_buscar" => {
+                let found = crate::memory::find(&self.root, &s("texto"));
+                if found.is_empty() {
+                    return Ok("nenhuma anotação".into());
+                }
+                Ok(crate::memory::show(&found))
+            }
+            "memoria_esquecer" => {
+                let n = a.get("numero").and_then(Value::as_u64).unwrap_or(0) as usize;
+                crate::memory::remove(&self.root, flag("geral"), n)
             }
             "cofre_pedir_valor" => {
                 let (name, group, key) = (s("cofre"), s("grupo"), s("nome"));

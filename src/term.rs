@@ -16,6 +16,9 @@ pub enum Msg {
     Exited(u64),
     /// Chamada do MCP interno: ferramenta, argumentos e por onde vai a resposta.
     Ctl(String, serde_json::Value, Sender<Result<String, String>>),
+    /// Pedido do acesso externo (HTTP) e por onde vai a resposta.
+    #[cfg(unix)]
+    Web(crate::web::Request, Sender<crate::web::Answer>),
     /// Lista nova das conversas recentes do Claude, para a tela inicial.
     /// A segunda parte diz a que pedido (busca, arquivadas) a lista responde.
     Sessions(Vec<crate::sessions::Session>, String),
@@ -166,9 +169,17 @@ impl Term {
                 let mut c = CommandBuilder::new("claude");
                 c.arg(if claude_session_exists(&id) { "--resume" } else { "--session-id" });
                 c.arg(id);
-                if let Some(a) = &self.agent {
-                    c.arg("--agent");
-                    c.arg(a);
+                match self.agent.as_deref() {
+                    // O assistente do leve é o Claude Code com um papel e a memória de agora.
+                    Some(crate::memory::ASSISTANT) => {
+                        c.arg("--append-system-prompt");
+                        c.arg(crate::memory::role(&self.cwd));
+                    }
+                    Some(a) => {
+                        c.arg("--agent");
+                        c.arg(a);
+                    }
+                    None => {}
                 }
                 for d in crate::plugins::claude_dirs() {
                     c.arg("--plugin-dir");

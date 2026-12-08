@@ -114,13 +114,15 @@ impl App {
             Some((v, g)) => format!("segredos: {v}/{g}"),
             None => "segredos: nenhum".into(),
         };
-        let chips = [('c', "+ Claude".to_owned()), ('t', "+ terminal".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
+        let chips = [('i', "assistente".to_owned()), ('c', "+ Claude".into()), ('t', "+ terminal".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
         let mut cx = x;
         for (key, label) in chips {
             let text = format!(" {label} ");
             let cw = text.chars().count() as u16;
-            if cx + cw > x + w {
-                break;
+            // Não coube: os botões continuam na linha de baixo.
+            if cx + cw > x + w && cx > x {
+                cx = x;
+                y += 2;
             }
             buf.set_string(cx, y, &text, Style::default().bg(card_sel));
             self.home_chips.push((Rect::new(cx, y, cw, 1), key));

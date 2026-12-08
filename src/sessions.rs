@@ -60,7 +60,7 @@ pub enum Ask {
 }
 
 /// Palavras do texto, em minúsculas e sem acento, para o índice da busca.
-fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
+pub(crate) fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
     let fold = |c: char| match c {
         'á' | 'à' | 'â' | 'ã' | 'ä' => 'a',
         'é' | 'è' | 'ê' | 'ë' => 'e',

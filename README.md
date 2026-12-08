@@ -1,8 +1,10 @@
 <p align="center"><img src="assets/leve.png" width="128" alt="Seriema correndo, mascote do leve"></p>
 
-# leve
+# leve (leve code)
 
-Editor de terminal leve, com Claude Code embutido. O mascote é a seriema, a ave corredora do cerrado.
+Editor de código leve e rápido, feito em Rust, com Claude Code embutido: terminal, assistente de IA com memória, cofre de segredos e servidor MCP num binário só. O mascote é a seriema, a ave corredora do cerrado.
+
+*leve code is a lightweight code editor and terminal written in Rust, with Claude Code built in: AI assistant with memory, secrets vault and MCP server in a single 5 MB binary. Interface and docs in Brazilian Portuguese.*
 
 Um binário único de cerca de 5 MB, com janela própria, que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
 
@@ -190,6 +192,48 @@ O que o agente não faz por essas ferramentas: ler o valor de um segredo, digita
 
 O servidor fala com o leve aberto por um soquete local que só o seu usuário acessa. Fora de uma aba do leve, `leve mcp` responde que o leve não está aberto. Só existe em Linux e macOS.
 
+## Assistente com memória
+
+Ctrl-A `i` (ou o botão "assistente" da tela inicial) abre o assistente do leve: uma aba do Claude Code com um papel fixo e com memória entre conversas. É um só por pasta de trabalho; se já está aberto, o atalho volta para ele.
+
+A memória são anotações curtas, uma por linha, em dois arquivos de texto que qualquer editor abre: `.leve/memoria.md` na pasta do projeto e `~/.local/share/leve/memoria.md` para o que vale em todos os projetos. São os mesmos arquivos da extensão `memoria` (comando `leve-memoria`). Ao abrir, o assistente recebe as anotações; durante a conversa ele usa três ferramentas do MCP interno:
+
+| Ferramenta | O que faz |
+|---|---|
+| `memoria_lembrar` | grava uma anotação, do projeto ou geral |
+| `memoria_buscar` | procura por palavras, sem ligar para acento e valendo começo de palavra |
+| `memoria_esquecer` | apaga a anotação que deixou de valer |
+
+Ele lembra o que foi anotado, não tudo o que foi dito. Qualquer aba do Claude aberta pelo leve tem as mesmas ferramentas; a diferença do assistente é o papel, que manda anotar sem esperar pedido.
+
+**Avisos automáticos.** Com a aba do assistente aberta, o leve conta a ele o que acontece no editor: arquivo salvo, comando digitado num terminal, processo de uma aba que terminou, extensão instalada. Os avisos vão juntos, de tempos em tempos, e só quando ele não está respondendo e você não está na aba dele. Cada aviso é uma mensagem a mais na conversa e gasta do seu plano; fechar a aba do assistente desliga os avisos.
+
+**Quando acorda e quando dorme.** Ctrl-A `y` abre o formulário, que vale para a pasta de trabalho aberta:
+
+| Campo | O que faz |
+|---|---|
+| Acorda a cada | intervalo mínimo entre dois despertares: `2m` (o padrão), `30m`, `1h`; vazio para nunca |
+| Dorme entre | horário em que ele não acorda, como `22:00-07:00`; vazio para não dormir |
+| Acordar também com o leve fechado | `sim` liga um temporizador do sistema que funciona sem o editor |
+
+Com o leve fechado não há eventos do editor, então ele olha o git: os últimos commits e os arquivos mexidos. Se nada mudou desde o último despertar, não pergunta nada ao Claude e não gasta. Se mudou, o assistente anota na memória o que merecer e deixa um recado em `.leve/diario.md`, que ele mesmo lê na próxima vez que você abrir a aba. Nesse modo ele só tem as ferramentas de memória: não roda comando nem mexe em arquivo do projeto.
+
+O temporizador é do systemd do usuário (`leve-assistente.timer`, em `~/.config/systemd/user`), chama `leve acordar` a cada minuto e só roda com a sua sessão aberta no computador. Só em Linux. A configuração fica em `~/.config/leve/assistente.json`.
+
+## Acesso de outros agentes
+
+Ctrl-A `u` abre o formulário que liga o MCP do assistente por HTTP, em `http://127.0.0.1:PORTA/mcp`, para um agente de fora do leve usar. Vem desligado. São três travas:
+
+- **Token.** O leve gera um token e guarda no cofre que você indicar, no grupo `leve-mcp` (veja o valor em Ctrl-A `l`). Quem chama manda `Authorization: Bearer <token>`. Com o cofre trancado o acesso não responde: abrir o cofre com a senha é o que destrava.
+- **Origens (CORS).** Páginas de navegador só chamam se a origem delas estiver na lista; `*` libera todas. Quem não é navegador não manda origem e passa só pelo token.
+- **Pastas de trabalho.** O acesso só vale quando a pasta aberta no leve é uma das liberadas, ou está dentro de uma.
+
+O servidor escuta só neste computador. De fora só existem quatro ferramentas: `assistente_perguntar` (pergunta ao assistente, que responde com a memória e pode anotar), `memoria_buscar`, `memoria_lembrar` e `leve_estado`. Nada de cofre, de rodar comando ou de apagar. Para ligar noutro Claude Code:
+
+```sh
+claude mcp add --transport http leve http://127.0.0.1:7333/mcp --header "Authorization: Bearer <token>"
+```
+
 ## Memória das sessões
 
 O estado de cada pasta fica em `~/.local/state/leve/<pasta>.json` (ou em `$XDG_STATE_HOME/leve`).
@@ -316,6 +360,18 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/vault.rs` | cofres de segredos |
 | `src/panel.rs` | painéis de lista com botões e formulários |
 | `src/mcp.rs` | MCP interno, para o Claude das abas operar o leve |
+| `src/memory.rs` | memória e papel do assistente |
+| `src/web.rs` | acesso de outros agentes ao MCP, por HTTP |
+
+## Apoie o projeto
+
+O leve é feito por uma pessoa só, no tempo livre. Se ele te ajuda e você quiser contribuir para manter o projeto, o Pix é:
+
+```
+5c8b899b-0acb-46af-8da4-82e2e34fdfbd
+```
+
+É uma chave aleatória: copie e cole no aplicativo do seu banco. Qualquer valor ajuda. Estrela no repositório, relato de erro e extensão nova para a loja também são contribuição.
 
 ## Licença
 

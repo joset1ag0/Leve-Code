@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod assist;
 mod auto;
 mod editor;
 mod home;
@@ -5,6 +7,7 @@ mod img;
 #[cfg(feature = "janela")]
 mod janela;
 mod md;
+mod memory;
 #[cfg(unix)]
 mod mcp;
 mod panel;
@@ -16,6 +19,8 @@ mod syntax;
 mod term;
 mod tree;
 mod vault;
+#[cfg(unix)]
+mod web;
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
@@ -50,6 +55,8 @@ use tree::Tree;
 use vault::Vault;
 
 const AUTOSAVE: Duration = Duration::from_secs(5);
+/// O assistente só é avisado depois de ficar este tempo sem escrever nada.
+const WAKE_QUIET: Duration = Duration::from_secs(15);
 /// De quanto em quanto tempo a tela inicial relê as conversas do Claude.
 const RESCAN: Duration = Duration::from_secs(30);
 
@@ -64,7 +71,9 @@ Ctrl-A é a tecla de comando. Depois dela:
   e  alternar árvore/aba       b  mostrar/esconder a árvore
   w  trocar de workspace (pasta do projeto)
   h  tela inicial: conversas   l  cofre de segredos
-  j  loja de extensões
+  j  loja de extensões         i  assistente com memória
+  u  acesso de outros agentes ao assistente (MCP por HTTP)
+  y  quando o assistente acorda e dorme
   s  biblioteca de skills      g  plugins e extensões
   a  agentes                   o  rotinas
   k  comandos das extensões    v  Markdown: ler/editar
@@ -92,7 +101,7 @@ depois de desligar.
 const TAB_COLORS: [Color; 6] =
     [Color::Red, Color::Green, Color::Yellow, Color::Blue, Color::Magenta, Color::Cyan];
 
-const LEADER_HINT: &str = " h início · l cofre · j loja · w workspace · t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
+const LEADER_HINT: &str = " h início · l cofre · j loja · w workspace · t term · c claude · i assistente · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
 
 enum Tab {
     Term(Term),
@@ -129,6 +138,10 @@ enum Prompt {
     SecretValue(String, String, String),
     /// Repositório do GitHub a instalar pela loja.
     StoreRepo,
+    /// Acesso externo ao MCP: ligar, token, origens e pastas.
+    Access,
+    /// Quando o assistente acorda e dorme.
+    Wake,
 }
 
 enum Mode {
@@ -173,6 +186,19 @@ struct App {
     /// Última execução de cada rotina agendada.
     ran: HashMap<String, Instant>,
     last_tick: Instant,
+    /// O que aconteceu no editor e o assistente ainda não soube.
+    events: Vec<String>,
+    /// Acesso externo ao MCP, como está configurado.
+    #[cfg(unix)]
+    access: Option<web::Access>,
+    last_wake: Option<Instant>,
+    /// De quanto em quanto tempo o assistente acorda nesta pasta, e quando dorme.
+    #[cfg(unix)]
+    assist: assist::Cfg,
+    /// Última vez que o assistente escreveu na aba dele.
+    asst_out: Instant,
+    /// O aviso foi colado na aba do assistente; falta o Enter.
+    wake_enter: bool,
     /// Pasta para a qual trocar no próximo giro do laço.
     switch: Option<PathBuf>,
     /// Onde cada coisa foi desenhada, para o mouse saber o que foi clicado.
@@ -254,6 +280,11 @@ fn nav(k: &KeyEvent, len: usize, sel: &mut usize) -> bool {
 
 impl App {
     fn new(root: PathBuf, tx: Sender<Msg>, scan: Sender<sessions::Ask>) -> Self {
+        #[cfg(unix)]
+        let assist = {
+            assist::mark_open(&root);
+            assist::load(&root)
+        };
         let st = state::load(&root);
         // Workspace novo começa nas conversas recentes, sem busca.
         let _ = scan.send(sessions::Ask::Archived(false));
@@ -278,6 +309,15 @@ impl App {
             main_size: (24, 80),
             ran: HashMap::new(),
             last_tick: Instant::now(),
+            events: Vec::new(),
+            #[cfg(unix)]
+            access: web::load(),
+            // O primeiro aviso não espera o intervalo.
+            last_wake: None,
+            #[cfg(unix)]
+            assist,
+            asst_out: Instant::now(),
+            wake_enter: false,
             switch: None,
             tab_hits: Vec::new(),
             plus_hit: (0, 0),
@@ -397,6 +437,7 @@ impl App {
     fn new_term(&mut self, kind: Kind, agent: Option<String>) {
         let n = self.tabs.iter().filter(|t| matches!(t, Tab::Term(x) if x.kind == kind)).count();
         let name = match (&agent, kind) {
+            (Some(a), _) if a == memory::ASSISTANT => "assistente".into(),
             (Some(a), _) => a.clone(),
             (None, Kind::Claude) => format!("claude {}", n + 1),
             (None, Kind::Shell) => format!("term {}", n + 1),
@@ -518,6 +559,7 @@ impl App {
             return;
         }
         self.last_tick = Instant::now();
+        self.wake();
         if self.show_home() && self.last_scan.elapsed() >= RESCAN {
             self.last_scan = Instant::now();
             let _ = self.scan.send(sessions::Ask::Scan);
@@ -589,14 +631,38 @@ impl App {
             Msg::Input(Event::Mouse(m)) => self.on_mouse(m),
             Msg::Input(_) => {}
             Msg::Output(id, data) => {
+                let mut news = None;
+                let mut assistant = false;
                 if let Some(t) = self.term_by_id(id) {
+                    let before = t.cmds.len();
                     t.feed(&data);
+                    assistant = t.agent.as_deref() == Some(memory::ASSISTANT);
+                    if t.cmds.len() > before {
+                        news = t.cmds.last().map(|c| format!("comando no terminal \"{}\": {c}", t.name));
+                    }
+                }
+                if assistant {
+                    self.asst_out = Instant::now();
+                }
+                if let Some(e) = news {
+                    self.event(e);
                 }
             }
             Msg::Exited(id) => {
+                let mut news = None;
                 if let Some(t) = self.term_by_id(id) {
                     t.exited();
+                    if t.agent.as_deref() != Some(memory::ASSISTANT) {
+                        news = Some(format!("terminou o que rodava na aba \"{}\"", t.name));
+                    }
                 }
+                if let Some(e) = news {
+                    self.event(e);
+                }
+            }
+            #[cfg(unix)]
+            Msg::Web(request, reply) => {
+                let _ = reply.send(self.web(request));
             }
             Msg::Ctl(tool, args, reply) => {
                 #[cfg(unix)]
@@ -613,6 +679,56 @@ impl App {
                 self.home_busy = false;
             }
         }
+    }
+
+    /// Guarda um acontecimento para contar ao assistente.
+    fn event(&mut self, text: String) {
+        if self.events.last() != Some(&text) {
+            self.events.push(text);
+            let extra = self.events.len().saturating_sub(30);
+            self.events.drain(..extra);
+        }
+    }
+
+    /// Conta ao assistente o que aconteceu no editor, para ele não ficar parado.
+    /// Só com a aba dele aberta, sem ele estar respondendo e sem você estar nela,
+    /// e no máximo um aviso a cada dois minutos, com tudo junto.
+    fn wake(&mut self) {
+        let here = self.focus == Focus::Main && !self.show_home();
+        let active = self.active;
+        let quiet = self.asst_out.elapsed() >= WAKE_QUIET;
+        let found = self.tabs.iter_mut().enumerate().find_map(|(i, t)| match t {
+            Tab::Term(t) if t.agent.as_deref() == Some(memory::ASSISTANT) => Some((i, t)),
+            _ => None,
+        });
+        let Some((i, t)) = found else {
+            // Sem assistente não há a quem contar.
+            self.events.clear();
+            return;
+        };
+        if !t.alive || t.pending() {
+            return;
+        }
+        if self.wake_enter {
+            self.wake_enter = false;
+            t.write(b"\r");
+            return;
+        }
+        #[cfg(unix)]
+        let (every, asleep) = (self.assist.every, self.assist.asleep());
+        #[cfg(not(unix))]
+        let (every, asleep) = (120, false);
+        let soon = self.last_wake.is_some_and(|l| l.elapsed() < Duration::from_secs(every));
+        if self.events.is_empty() || !quiet || (here && i == active) || every == 0 || asleep || soon {
+            return;
+        }
+        let list: Vec<String> = self.events.drain(..).map(|e| format!("- {e}")).collect();
+        t.paste(&format!(
+            "[aviso automático do leve] Aconteceu no editor:\n{}\nSe algo merecer, anote na memória ou me avise em uma linha. Se não, responda só: ok.",
+            list.join("\n")
+        ));
+        self.wake_enter = true;
+        self.last_wake = Some(Instant::now());
     }
 
     fn term_by_id(&mut self, id: u64) -> Option<&mut Term> {
@@ -850,6 +966,40 @@ impl App {
             }
             KeyCode::Char('t') => self.new_term(Kind::Shell, None),
             KeyCode::Char('c') => self.new_term(Kind::Claude, None),
+            #[cfg(unix)]
+            KeyCode::Char('y') => {
+                let c = self.assist.clone();
+                self.ask(Prompt::Wake, assist::show_every(c.every));
+                if let Mode::Form(f) = &mut self.mode {
+                    f.fields[1].value = assist::show_sleep(c.sleep);
+                    f.fields[2].value = if c.closed { "sim" } else { "não" }.into();
+                }
+            }
+            #[cfg(unix)]
+            KeyCode::Char('u') => {
+                let a = self.access.clone();
+                self.ask(Prompt::Access, if a.as_ref().is_some_and(|a| a.on) { "sim" } else { "não" }.into());
+                if let Mode::Form(f) = &mut self.mode {
+                    let folder = self.root.display().to_string();
+                    f.fields[1].value = a.as_ref().map(|a| a.vault.clone()).or_else(|| self.vaults.keys().next().cloned()).unwrap_or_default();
+                    f.fields[2].value = a.as_ref().map_or(7333, |a| a.port).to_string();
+                    f.fields[3].value = a.as_ref().map_or(String::new(), |a| a.origins.join(", "));
+                    f.fields[4].value = a.as_ref().map_or(folder, |a| {
+                        a.folders.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ")
+                    });
+                }
+            }
+            // O assistente é um só por workspace: se já está aberto, volta para ele.
+            KeyCode::Char('i') => {
+                let found = self
+                    .tabs
+                    .iter()
+                    .position(|t| matches!(t, Tab::Term(x) if x.agent.as_deref() == Some(memory::ASSISTANT)));
+                match found {
+                    Some(i) => (self.active, self.focus, self.home) = (i, Focus::Main, false),
+                    None => self.new_term(Kind::Claude, Some(memory::ASSISTANT.into())),
+                }
+            }
             KeyCode::Char('r') => match self.active_term() {
                 Some(t) => {
                     let name = t.name.clone();
@@ -1060,8 +1210,13 @@ impl App {
             }
             Some(Tab::File(d)) => match k.code {
                 KeyCode::Char('s') if ctrl => {
-                    self.msg = match d.save() {
-                        Ok(()) => "salvo".into(),
+                    let saved = d.save();
+                    let path = d.path.strip_prefix(&self.root).unwrap_or(&d.path).display().to_string();
+                    self.msg = match saved {
+                        Ok(()) => {
+                            self.event(format!("arquivo salvo: {path}"));
+                            "salvo".into()
+                        }
                         Err(e) => format!("não salvei: {e}"),
                     }
                 }
@@ -1267,6 +1422,9 @@ impl App {
                     let mut ready = item.installed;
                     if !ready || k.code != KeyCode::Enter {
                         let done = plugins::store_install(item);
+                        if done.is_ok() {
+                            self.event(format!("extensão instalada pela loja: {name}"));
+                        }
                         ready = done.is_ok() && k.code == KeyCode::Enter;
                         self.msg = done.unwrap_or_else(|e| e);
                         self.langs = syntax::load();
@@ -1833,6 +1991,11 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("mcp") {
         return mcp::serve();
     }
+    // `leve acordar` é chamado pelo temporizador do sistema, com o editor fechado.
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("acordar") {
+        return assist::run();
+    }
     for a in std::env::args().skip(1) {
         match a.as_str() {
             "-h" | "--help" => {
@@ -1859,6 +2022,12 @@ fn main() {
     #[cfg(unix)]
     mcp::listen(tx.clone());
     let mut app = App::new(root, tx.clone(), sessions::start(tx.clone()));
+    #[cfg(unix)]
+    if let Some(a) = app.access.as_ref().filter(|a| a.on) {
+        if let Err(e) = web::listen(a.port, tx.clone()) {
+            app.msg = format!("acesso externo: {e}");
+        }
+    }
     if window {
         #[cfg(feature = "janela")]
         if let Err(e) = janela::run(app, rx) {
