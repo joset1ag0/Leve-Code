@@ -8,11 +8,11 @@ Um binário único de menos de 2 MB que junta árvore de pastas, abas de arquivo
 
 ```
  1:README.md  2:build  3:claude 1
-▸ src                        │tiago@pc:~/projeto/sub$ cargo test
+▸ src                        │voce@pc:~/projeto/sub$ cargo test
 ▸ sub                        │running 12 tests
   README.md                  │test result: ok. 12 passed
-                             │tiago@pc:~/projeto/sub$
- Ctrl-A ? ajuda                                                    /home/tiago/projeto
+                             │voce@pc:~/projeto/sub$
+ Ctrl-A ? ajuda                                                     /home/voce/projeto
 ```
 
 ## O que faz
@@ -62,10 +62,13 @@ leve            # abre na pasta atual
 leve ~/projeto  # abre em outra pasta
 ```
 
+Aberto sem pasta e fora de um projeto, como acontece pelo ícone, o leve pergunta qual workspace abrir: lista as pastas já usadas, da mais recente para a mais antiga, e aceita um caminho novo. A mesma lista abre a qualquer momento com Ctrl-A `w`.
+
 **Ctrl-A** é a tecla de comando. Depois dela:
 
 | Tecla | Faz |
 |---|---|
+| `w` | trocar de workspace (a pasta do projeto) |
 | `t` | novo terminal |
 | `c` | novo Claude Code |
 | `r` | renomear a sessão |

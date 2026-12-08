@@ -46,6 +46,7 @@ Ctrl-A é a tecla de comando. Depois dela:
   r  renomear a sessão         x  fechar a aba
   n p  trocar de aba           1-9  ir para a aba
   e  alternar árvore/aba       b  mostrar/esconder a árvore
+  w  trocar de workspace (pasta do projeto)
   s  biblioteca de skills      g  plugins e extensões
   a  agentes                   o  rotinas
   k  comandos das extensões    v  Markdown: ler/editar
@@ -63,7 +64,7 @@ comandos dos terminais e as conversas do Claude voltam, mesmo
 depois de desligar.
 ";
 
-const LEADER_HINT: &str = " t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
+const LEADER_HINT: &str = " w workspace · t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
 
 enum Tab {
     Term(Term),
@@ -84,6 +85,7 @@ enum Prompt {
     AddPlugin,
     NewAgent,
     NewRoutine,
+    OpenPath,
 }
 
 enum Mode {
@@ -96,6 +98,7 @@ enum Mode {
     Agents(Vec<Agent>, usize),
     Routines(Vec<Routine>, usize),
     Commands(Vec<ExtCommand>, usize),
+    Workspaces(Vec<PathBuf>, usize),
     Help,
 }
 
@@ -121,6 +124,8 @@ struct App {
     /// Última execução de cada rotina agendada.
     ran: HashMap<String, Instant>,
     last_tick: Instant,
+    /// Pasta para a qual trocar no próximo giro do laço.
+    switch: Option<PathBuf>,
 }
 
 /// Move a seleção de uma lista; devolve falso se a tecla não é de navegação.
@@ -156,6 +161,7 @@ impl App {
             main_size: (24, 80),
             ran: HashMap::new(),
             last_tick: Instant::now(),
+            switch: None,
         };
         for t in st.tabs {
             match t {
@@ -211,6 +217,7 @@ impl App {
             active: self.active,
             expanded: self.tree.expanded.iter().cloned().collect(),
             sidebar_hidden: !self.sidebar,
+            root: self.root.clone(),
         }
     }
 
@@ -477,6 +484,7 @@ impl App {
             Mode::Agents(items, sel) => self.agents_key(k, items, sel),
             Mode::Routines(items, sel) => self.routines_key(k, items, sel),
             Mode::Commands(items, sel) => self.commands_key(k, items, sel),
+            Mode::Workspaces(items, sel) => self.workspaces_key(k, items, sel),
             Mode::Scroll => self.scroll_key(k),
             Mode::Leader => self.leader(k),
             Mode::Normal => {
@@ -551,6 +559,7 @@ impl App {
             KeyCode::Char('a') => self.mode = Mode::Agents(auto::agents(&self.root), 0),
             KeyCode::Char('o') => self.mode = Mode::Routines(auto::routines(&self.root), 0),
             KeyCode::Char('k') => self.mode = Mode::Commands(plugins::commands(), 0),
+            KeyCode::Char('w') => self.mode = Mode::Workspaces(state::workspaces(), 0),
             KeyCode::Char('v') => match self.tabs.get_mut(self.active) {
                 Some(Tab::File(d)) if d.is_markdown() => d.preview = !d.preview,
                 _ => self.msg = "ler/editar vale para arquivo Markdown".into(),
@@ -685,6 +694,10 @@ impl App {
                 }
                 return;
             }
+            Prompt::OpenPath => {
+                self.go_to(buf.trim());
+                return;
+            }
             Prompt::NewSkill => skills::create(buf.trim()),
             Prompt::NewAgent => auto::create_agent(&self.root, buf.trim()),
             Prompt::NewRoutine => auto::create_routine(&self.root, buf.trim()),
@@ -814,6 +827,40 @@ impl App {
         self.mode = Mode::Routines(items, sel);
     }
 
+    /// Marca a troca de workspace; o laço principal salva este e abre o outro.
+    fn go_to(&mut self, text: &str) {
+        let path = match (text.strip_prefix('~'), state::home()) {
+            (Some(rest), Some(h)) => h.join(rest.trim_start_matches('/')),
+            _ => PathBuf::from(text),
+        };
+        match std::fs::canonicalize(path) {
+            Ok(_) if self.unsaved() => {
+                self.msg = "salve os arquivos abertos antes de trocar de workspace".into();
+            }
+            Ok(p) if p.is_dir() => self.switch = Some(p),
+            _ => self.msg = "pasta inválida".into(),
+        }
+    }
+
+    fn workspaces_key(&mut self, k: KeyEvent, items: Vec<PathBuf>, mut sel: usize) {
+        match k.code {
+            _ if nav(&k, items.len(), &mut sel) => {}
+            KeyCode::Esc | KeyCode::Char('q') => return,
+            KeyCode::Char('n') => {
+                self.mode = Mode::Prompt(Prompt::OpenPath, String::new());
+                return;
+            }
+            KeyCode::Enter => {
+                if let Some(p) = items.get(sel) {
+                    self.go_to(&p.to_string_lossy());
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.mode = Mode::Workspaces(items, sel);
+    }
+
     fn commands_key(&mut self, k: KeyEvent, items: Vec<ExtCommand>, mut sel: usize) {
         match k.code {
             _ if nav(&k, items.len(), &mut sel) => {}
@@ -927,8 +974,19 @@ impl App {
                 items.iter().map(|c| row(format!("{}  ({})", c.title, c.ext))).collect(),
                 *sel,
             ),
+            Mode::Workspaces(items, sel) => draw_list(
+                f,
+                " workspaces ",
+                " Enter abre · n outra pasta · Esc fecha ",
+                "Nenhum workspace usado ainda.\nAperte n e digite o caminho da pasta do projeto.",
+                items
+                    .iter()
+                    .map(|p| (p.display().to_string(), *p == self.root))
+                    .collect(),
+                *sel,
+            ),
             Mode::Help => {
-                let area = centered(f.area(), 72, 28);
+                let area = centered(f.area(), 72, 30);
                 f.render_widget(Clear, area);
                 f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(" ajuda ")), area);
             }
@@ -1020,6 +1078,7 @@ impl App {
                     Prompt::AddPlugin => "endereço git do plugin ou extensão",
                     Prompt::NewAgent => "nome do agente novo",
                     Prompt::NewRoutine => "nome da rotina nova",
+                    Prompt::OpenPath => "pasta do projeto",
                 };
                 let text = format!(" {label}: {b}");
                 cursor = Some((area.x + text.chars().count() as u16, area.y));
@@ -1132,6 +1191,13 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, rx: Receiver<Msg>) -> std:
         if app.quit {
             return Ok(());
         }
+        if let Some(path) = app.switch.take() {
+            // Os terminais do workspace anterior terminam; o estado dele fica salvo.
+            app.save();
+            let next_id = app.next_id;
+            *app = App::new(path, app.tx.clone());
+            app.next_id = next_id;
+        }
         app.tick();
         if app.dirty && last_save.elapsed() >= AUTOSAVE {
             app.save();
@@ -1161,7 +1227,12 @@ fn main() {
         }
     };
     let (tx, rx) = mpsc::channel();
+    // Aberto sem pasta e fora de um projeto (pelo ícone, por exemplo): pergunta qual.
+    let ask = arg.is_none() && state::home().is_some_and(|h| h == root);
     let mut app = App::new(root, tx.clone());
+    if ask {
+        app.mode = Mode::Workspaces(state::workspaces(), 0);
+    }
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), EnableBracketedPaste);
     std::thread::spawn(move || {

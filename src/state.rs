@@ -31,6 +31,9 @@ pub struct State {
     pub active: usize,
     pub expanded: Vec<PathBuf>,
     pub sidebar_hidden: bool,
+    /// Pasta deste estado, para o seletor de workspaces listar.
+    #[serde(default)]
+    pub root: PathBuf,
 }
 
 pub fn home() -> Option<PathBuf> {
@@ -44,16 +47,35 @@ pub fn config() -> Option<PathBuf> {
     Some(base.join("leve"))
 }
 
-fn file_for(root: &Path) -> Option<PathBuf> {
+fn state_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| home().map(|h| h.join(".local").join("state")))?;
+    Some(base.join("leve"))
+}
+
+/// Pastas já usadas que ainda existem, da mais recente para a mais antiga.
+pub fn workspaces() -> Vec<PathBuf> {
+    let Some(Ok(rd)) = state_dir().map(std::fs::read_dir) else { return Vec::new() };
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let when = e.metadata().ok()?.modified().ok()?;
+            let st: State = serde_json::from_slice(&std::fs::read(e.path()).ok()?).ok()?;
+            st.root.is_dir().then_some((when, st.root))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+fn file_for(root: &Path) -> Option<PathBuf> {
     let name: String = root
         .to_string_lossy()
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '.' || c == '_' { c } else { '-' })
         .collect();
-    Some(base.join("leve").join(format!("{name}.json")))
+    Some(state_dir()?.join(format!("{name}.json")))
 }
 
 pub fn load(root: &Path) -> State {
