@@ -38,6 +38,8 @@ pub struct Term {
     pub agent: Option<String>,
     /// Últimos comandos digitados: a memória de trabalho do terminal.
     pub cmds: Vec<String>,
+    /// Cor da guia: 0 é sem cor.
+    pub color: u8,
     input_start: Option<(u16, u16)>,
     /// Enter já foi apertado: guardar o comando quando a quebra de linha voltar.
     capture: Option<(u16, u16)>,
@@ -83,6 +85,7 @@ impl Term {
             env: Vec::new(),
             agent: None,
             cmds: Vec::new(),
+            color: 0,
             input_start: None,
             capture: None,
             started: false,

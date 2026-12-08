@@ -46,7 +46,8 @@ leve: editor de terminal
 
 Ctrl-A é a tecla de comando. Depois dela:
   t  novo terminal             c  novo Claude Code
-  r  renomear a sessão         x  fechar a aba (ou clique no ×)
+  r  renomear a guia           x  fechar a aba (ou clique no ×)
+  f  trocar a cor da guia do terminal
   n p  trocar de aba           1-9  ir para a aba
   e  alternar árvore/aba       b  mostrar/esconder a árvore
   w  trocar de workspace (pasta do projeto)
@@ -64,6 +65,7 @@ Ctrl-A é a tecla de comando. Depois dela:
 Arquivo:  Ctrl-S salva · Ctrl-F busca (Enter vazio repete)
 Mouse:    clique em aba, arquivo, pasta, lista e no texto · roda rola
           × fecha a aba · + abre terminal
+          na guia: botão direito renomeia · roda troca a cor
 Janela:   arrastar seleciona e copia · Ctrl-Shift-V cola (no arquivo, Ctrl-V)
           Ctrl + e Ctrl - mudam o tamanho da letra
 
@@ -71,6 +73,10 @@ Abrindo de novo na mesma pasta, as abas, os nomes, o texto e os
 comandos dos terminais e as conversas do Claude voltam, mesmo
 depois de desligar.
 ";
+
+/// Cores que uma guia de terminal pode ter (Ctrl-A f passa por elas).
+const TAB_COLORS: [Color; 6] =
+    [Color::Red, Color::Green, Color::Yellow, Color::Blue, Color::Magenta, Color::Cyan];
 
 const LEADER_HINT: &str = " w workspace · t term · c claude · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
 
@@ -193,11 +199,12 @@ impl App {
         };
         for t in st.tabs {
             match t {
-                TabState::Term { name, kind, cwd, claude_id, history, agent, cmds } => {
+                TabState::Term { name, kind, cwd, claude_id, history, agent, cmds, color } => {
                     let id = app.id();
                     let mut t = Term::new(id, name, kind, cwd, claude_id, history);
                     t.agent = agent;
                     t.cmds = cmds;
+                    t.color = color;
                     app.tabs.push(Tab::Term(t));
                 }
                 TabState::File { path, cy } => {
@@ -235,6 +242,7 @@ impl App {
                     history: t.history(),
                     agent: t.agent.clone(),
                     cmds: t.cmds.clone(),
+                    color: t.color,
                 },
                 Tab::File(d) => TabState::File { path: d.path.clone(), cy: d.cy },
                 Tab::Image(i) => TabState::File { path: i.path.clone(), cy: 0 },
@@ -533,6 +541,13 @@ impl App {
                     self.active = i;
                     self.focus = Focus::Main;
                 }
+                // Botão direito renomeia a guia; a roda troca a cor dela.
+                if m.kind == MouseEventKind::Down(MouseButton::Right) || wheel != 0 {
+                    self.active = i;
+                    self.focus = Focus::Main;
+                    let key = if wheel != 0 { 'f' } else { 'r' };
+                    self.leader(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
+                }
                 if middle || close {
                     self.leader(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
                 }
@@ -712,6 +727,10 @@ impl App {
                     t.write(cmd.as_bytes());
                 }
                 _ => self.msg = "este terminal ainda não tem comando guardado".into(),
+            },
+            KeyCode::Char('f') => match self.active_term() {
+                Some(t) => t.color = (t.color + 1) % (TAB_COLORS.len() as u8 + 1),
+                None => self.msg = "cor vale para guia de terminal".into(),
             },
             KeyCode::Char('m') => self.recall(),
             KeyCode::Char('[') | KeyCode::PageUp => self.enter_scroll(),
@@ -1214,7 +1233,7 @@ impl App {
                 *sel,
             ),
             Mode::Help => {
-                let area = centered(f.area(), 76, 36);
+                let area = centered(f.area(), 76, 38);
                 f.render_widget(Clear, area);
                 let title = format!(" sobre · leve {} ", env!("CARGO_PKG_VERSION"));
                 f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(title)), area);
@@ -1263,10 +1282,15 @@ impl App {
             .enumerate()
             .skip(start)
             .map(|(i, l)| {
-                let st = if i == self.active {
-                    Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD)
-                } else {
-                    Style::default().add_modifier(Modifier::DIM)
+                let color = match &self.tabs[i] {
+                    Tab::Term(t) if t.color > 0 => TAB_COLORS.get(t.color as usize - 1).copied(),
+                    _ => None,
+                };
+                let st = match (i == self.active, color) {
+                    (true, Some(c)) => Style::default().fg(Color::Black).bg(c).add_modifier(Modifier::BOLD),
+                    (true, None) => Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+                    (false, Some(c)) => Style::default().fg(c),
+                    (false, None) => Style::default().add_modifier(Modifier::DIM),
                 };
                 Span::styled(l.as_str(), st)
             })

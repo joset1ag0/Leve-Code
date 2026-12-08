@@ -84,6 +84,7 @@ Aberto sem pasta e fora de um projeto, como acontece pelo ícone, o leve pergunt
 |---|---|
 | `w` | trocar de workspace (a pasta do projeto) |
 | `t` | novo terminal |
+| `f` | trocar a cor da guia do terminal |
 | `c` | novo Claude Code |
 | `r` | renomear a sessão |
 | `x` | fechar a aba |

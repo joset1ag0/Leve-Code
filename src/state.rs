@@ -18,6 +18,9 @@ pub enum TabState {
         agent: Option<String>,
         #[serde(default)]
         cmds: Vec<String>,
+        /// Cor da guia: 0 é sem cor.
+        #[serde(default)]
+        color: u8,
     },
     File {
         path: PathBuf,
