@@ -1,6 +1,8 @@
 mod auto;
 mod editor;
 mod img;
+#[cfg(feature = "janela")]
+mod janela;
 mod md;
 mod plugins;
 mod skills;
@@ -10,14 +12,15 @@ mod term;
 mod tree;
 
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-    KeyModifiers,
+    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -43,7 +46,7 @@ leve: editor de terminal
 
 Ctrl-A é a tecla de comando. Depois dela:
   t  novo terminal             c  novo Claude Code
-  r  renomear a sessão         x  fechar a aba
+  r  renomear a sessão         x  fechar a aba (ou clique no ×)
   n p  trocar de aba           1-9  ir para a aba
   e  alternar árvore/aba       b  mostrar/esconder a árvore
   w  trocar de workspace (pasta do projeto)
@@ -52,12 +55,17 @@ Ctrl-A é a tecla de comando. Depois dela:
   k  comandos das extensões    v  Markdown: ler/editar
   .  rodar de novo o último comando do terminal
   m  memória: o Claude resume onde você parou
-  [  rolar o terminal          ?  esta ajuda
+  [  rolar o terminal          ?  ajuda e versão (sobre)
   q  sair (tudo fica salvo)    Ctrl-A  manda Ctrl-A ao terminal
 
 Árvore:   setas movem · Enter abre · ← fecha a pasta
+          n novo arquivo · F2 renomeia · Delete apaga
           a manda o arquivo ao Claude · r atualiza
 Arquivo:  Ctrl-S salva · Ctrl-F busca (Enter vazio repete)
+Mouse:    clique em aba, arquivo, pasta, lista e no texto · roda rola
+          × fecha a aba · + abre terminal
+Janela:   arrastar seleciona e copia · Ctrl-Shift-V cola (no arquivo, Ctrl-V)
+          Ctrl + e Ctrl - mudam o tamanho da letra
 
 Abrindo de novo na mesma pasta, as abas, os nomes, o texto e os
 comandos dos terminais e as conversas do Claude voltam, mesmo
@@ -86,6 +94,8 @@ enum Prompt {
     NewAgent,
     NewRoutine,
     OpenPath,
+    NewFile,
+    RenameFile,
 }
 
 enum Mode {
@@ -126,6 +136,16 @@ struct App {
     last_tick: Instant,
     /// Pasta para a qual trocar no próximo giro do laço.
     switch: Option<PathBuf>,
+    /// Onde cada coisa foi desenhada, para o mouse saber o que foi clicado.
+    tab_hits: Vec<(u16, u16, usize)>,
+    plus_hit: (u16, u16),
+    close_hit: (u16, u16),
+    side: Rect,
+    main: Rect,
+    list_hit: Option<(Rect, usize)>,
+    cursor: Option<(u16, u16)>,
+    /// Arquivo que espera o segundo Delete para ser apagado.
+    del: Option<PathBuf>,
 }
 
 /// Move a seleção de uma lista; devolve falso se a tecla não é de navegação.
@@ -162,6 +182,14 @@ impl App {
             ran: HashMap::new(),
             last_tick: Instant::now(),
             switch: None,
+            tab_hits: Vec::new(),
+            plus_hit: (0, 0),
+            close_hit: (0, 0),
+            side: Rect::default(),
+            main: Rect::default(),
+            list_hit: None,
+            cursor: None,
+            del: None,
         };
         for t in st.tabs {
             match t {
@@ -418,6 +446,7 @@ impl App {
         match msg {
             Msg::Input(Event::Key(k)) if k.kind != KeyEventKind::Release => self.on_key(k),
             Msg::Input(Event::Paste(s)) => self.on_paste(&s),
+            Msg::Input(Event::Mouse(m)) => self.on_mouse(m),
             Msg::Input(_) => {}
             Msg::Output(id, data) => {
                 if let Some(t) = self.term_by_id(id) {
@@ -443,6 +472,119 @@ impl App {
         match self.tabs.get_mut(self.active) {
             Some(Tab::Term(t)) => Some(t),
             _ => None,
+        }
+    }
+
+    fn on_mouse(&mut self, m: MouseEvent) {
+        let (x, y) = (m.column, m.row);
+        let inside = |r: Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
+        let left = m.kind == MouseEventKind::Down(MouseButton::Left);
+        let wheel: isize = match m.kind {
+            MouseEventKind::ScrollUp => 1,
+            MouseEventKind::ScrollDown => -1,
+            _ => 0,
+        };
+        // Janela de lista aberta: clicar numa linha é escolher; fora dela, fechar.
+        let list = match &mut self.mode {
+            Mode::Help => {
+                if left {
+                    self.mode = Mode::Normal;
+                }
+                return;
+            }
+            Mode::Prompt(..) => return,
+            Mode::Skills(v, s) => Some((v.len(), s)),
+            Mode::Plugins(v, s) => Some((v.len(), s)),
+            Mode::Agents(v, s) => Some((v.len(), s)),
+            Mode::Routines(v, s) => Some((v.len(), s)),
+            Mode::Commands(v, s) => Some((v.len(), s)),
+            Mode::Workspaces(v, s) => Some((v.len(), s)),
+            Mode::Normal | Mode::Leader | Mode::Scroll => None,
+        };
+        if let Some((len, sel)) = list {
+            let key = if wheel != 0 {
+                if wheel > 0 { KeyCode::Up } else { KeyCode::Down }
+            } else if !left {
+                return;
+            } else {
+                match self.list_hit {
+                    Some((r, top)) if inside(r) => {
+                        let row = top + (y - r.y) as usize;
+                        if row >= len {
+                            return;
+                        }
+                        *sel = row;
+                        KeyCode::Enter
+                    }
+                    _ => KeyCode::Esc,
+                }
+            };
+            self.on_key(KeyEvent::new(key, KeyModifiers::NONE));
+            return;
+        }
+        if matches!(self.mode, Mode::Leader) {
+            self.mode = Mode::Normal;
+        }
+        if y == 0 {
+            let middle = m.kind == MouseEventKind::Down(MouseButton::Middle);
+            if let Some(&(_, _, i)) = self.tab_hits.iter().find(|h| x >= h.0 && x < h.1) {
+                let close = left && i == self.active && x >= self.close_hit.0 && x < self.close_hit.1;
+                if left || middle {
+                    self.active = i;
+                    self.focus = Focus::Main;
+                }
+                if middle || close {
+                    self.leader(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+                }
+            } else if left && x >= self.plus_hit.0 && x < self.plus_hit.1 {
+                self.new_term(Kind::Shell, None);
+            }
+            return;
+        }
+        if inside(self.side) {
+            if wheel != 0 {
+                self.tree.step(-wheel * 3);
+            } else if left {
+                let i = self.tree.top + (y - self.side.y) as usize;
+                if i < self.tree.nodes.len() {
+                    self.tree.sel = i;
+                    self.focus = Focus::Tree;
+                    if let Some(p) = self.tree.activate() {
+                        self.open_file(p, false);
+                    }
+                }
+            }
+            return;
+        }
+        if !inside(self.main) {
+            return;
+        }
+        let (cx, cy) = (x - self.main.x, y - self.main.y);
+        if left && !self.tabs.is_empty() {
+            self.focus = Focus::Main;
+        }
+        let page = self.page;
+        match self.tabs.get_mut(self.active) {
+            Some(Tab::File(d)) => {
+                if wheel != 0 {
+                    d.wheel(wheel * 3, page);
+                } else if left {
+                    d.click(cx, cy);
+                }
+            }
+            Some(Tab::Term(t)) => {
+                // Programa que pediu o mouse (vim, htop...) recebe o evento.
+                if let Some(bytes) = t.mouse(m.kind, cx, cy) {
+                    t.write(&bytes);
+                } else if wheel != 0 && t.parser.screen().alternate_screen() {
+                    t.write(if wheel > 0 { b"\x1b[A\x1b[A\x1b[A" } else { b"\x1b[B\x1b[B\x1b[B" });
+                } else if wheel != 0 {
+                    t.scroll(wheel * 3);
+                    let rolled = t.parser.screen().scrollback() > 0;
+                    self.mode = if rolled { Mode::Scroll } else { Mode::Normal };
+                }
+            }
+            _ => {}
         }
     }
 
@@ -613,7 +755,38 @@ impl App {
     }
 
     fn tree_key(&mut self, k: KeyEvent) {
+        let pending = self.del.take();
+        let sel = self.tree.selected().map(|n| (n.path.clone(), n.is_dir, n.name.clone()));
         match k.code {
+            KeyCode::Delete => {
+                let Some((path, is_dir, name)) = sel else { return };
+                if pending.as_ref() != Some(&path) {
+                    let what = if is_dir { "a pasta e tudo dentro dela" } else { "o arquivo" };
+                    self.msg = format!("apagar {what} \"{name}\"? Delete de novo confirma (não vai para a lixeira)");
+                    self.del = Some(path);
+                    return;
+                }
+                let res = if is_dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+                match res {
+                    Ok(()) => {
+                        self.tabs.retain(|t| match t {
+                            Tab::File(d) => !d.path.starts_with(&path),
+                            Tab::Image(i) => !i.path.starts_with(&path),
+                            Tab::Term(_) => true,
+                        });
+                        self.active = self.active.min(self.tabs.len().saturating_sub(1));
+                        self.msg = format!("{name} apagado");
+                    }
+                    Err(e) => self.msg = format!("não apaguei: {e}"),
+                }
+                self.tree.rebuild();
+            }
+            KeyCode::F(2) => {
+                if let Some((_, _, name)) = sel {
+                    self.mode = Mode::Prompt(Prompt::RenameFile, name);
+                }
+            }
+            KeyCode::Char('n') => self.mode = Mode::Prompt(Prompt::NewFile, String::new()),
             KeyCode::Up | KeyCode::Char('k') => self.tree.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.tree.step(1),
             KeyCode::PageUp => self.tree.step(-(self.page as isize)),
@@ -697,6 +870,59 @@ impl App {
             Prompt::OpenPath => {
                 self.go_to(buf.trim());
                 return;
+            }
+            Prompt::NewFile | Prompt::RenameFile => {
+                let name = buf.trim();
+                let sel = self.tree.selected().map(|n| (n.path.clone(), n.is_dir));
+                if name.is_empty() || name.split('/').any(|p| p == "..") {
+                    self.msg = "nome inválido".into();
+                    return;
+                }
+                if matches!(kind, Prompt::RenameFile) {
+                    let Some((old, _)) = sel else { return };
+                    let new = old.with_file_name(name);
+                    let res = if new.exists() {
+                        Err("já existe um com esse nome".to_owned())
+                    } else {
+                        std::fs::rename(&old, &new).map_err(|e| e.to_string())
+                    };
+                    match res {
+                        Ok(()) => {
+                            // Abas abertas passam a apontar para o nome novo.
+                            for t in &mut self.tabs {
+                                let p = match t {
+                                    Tab::File(d) => &mut d.path,
+                                    Tab::Image(i) => &mut i.path,
+                                    Tab::Term(_) => continue,
+                                };
+                                if let Ok(rest) = p.strip_prefix(&old) {
+                                    *p = if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) };
+                                }
+                            }
+                        }
+                        Err(e) => self.msg = format!("não renomeei: {e}"),
+                    }
+                    self.tree.rebuild();
+                    return;
+                }
+                // Novo: dentro da pasta selecionada, ou ao lado do arquivo selecionado.
+                let dir = match sel {
+                    Some((p, true)) => p,
+                    Some((p, false)) => p.parent().map(Path::to_path_buf).unwrap_or(self.root.clone()),
+                    None => self.root.clone(),
+                };
+                let path = dir.join(name);
+                if name.ends_with('/') {
+                    if let Err(e) = std::fs::create_dir_all(&path) {
+                        self.msg = format!("não criei: {e}");
+                    }
+                    self.tree.rebuild();
+                    return;
+                }
+                path.parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::File::create_new(&path).map(|_| path))
+                    .map_err(|e| format!("não criei: {e}"))
             }
             Prompt::NewSkill => skills::create(buf.trim()),
             Prompt::NewAgent => auto::create_agent(&self.root, buf.trim()),
@@ -888,6 +1114,7 @@ impl App {
             self.main_size = (main.height, main.width);
         }
 
+        (self.side, self.main) = (side, main);
         self.draw_tabs(f, bar);
         self.draw_tree(f.buffer_mut(), side);
         let mut cursor = match self.tabs.get_mut(self.active) {
@@ -911,13 +1138,14 @@ impl App {
         if let Some(c) = self.draw_status(f.buffer_mut(), status) {
             cursor = Some(c);
         }
-        self.draw_overlay(f);
+        self.list_hit = self.draw_overlay(f);
+        self.cursor = cursor;
         if let Some(c) = cursor {
             f.set_cursor_position(c);
         }
     }
 
-    fn draw_overlay(&self, f: &mut Frame) {
+    fn draw_overlay(&self, f: &mut Frame) -> Option<(Rect, usize)> {
         let row = |text: String| (text, false);
         match &self.mode {
             Mode::Skills(items, sel) => {
@@ -940,7 +1168,7 @@ impl App {
                     &format!("Nenhuma skill ainda.\nAperte n para criar a primeira em {dir}"),
                     rows,
                     *sel,
-                );
+                )
             }
             Mode::Plugins(items, sel) => draw_list(
                 f,
@@ -986,15 +1214,17 @@ impl App {
                 *sel,
             ),
             Mode::Help => {
-                let area = centered(f.area(), 72, 30);
+                let area = centered(f.area(), 76, 36);
                 f.render_widget(Clear, area);
-                f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(" ajuda ")), area);
+                let title = format!(" sobre · leve {} ", env!("CARGO_PKG_VERSION"));
+                f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(title)), area);
+                None
             }
-            _ => {}
+            _ => None,
         }
     }
 
-    fn draw_tabs(&self, f: &mut Frame, area: Rect) {
+    fn draw_tabs(&mut self, f: &mut Frame, area: Rect) {
         let labels: Vec<String> = self
             .tabs
             .iter()
@@ -1005,6 +1235,11 @@ impl App {
                 Tab::Image(m) => format!(" {}:{} ", i + 1, m.name()),
             })
             .collect();
+        // A aba ativa ganha um × para fechar com o mouse.
+        let mut labels = labels;
+        if let Some(l) = labels.get_mut(self.active) {
+            l.push_str("× ");
+        }
         let width = |from: usize| -> usize {
             labels[from..=self.active].iter().map(|l| l.chars().count()).sum()
         };
@@ -1012,7 +1247,18 @@ impl App {
         while start < self.active && width(start) > area.width as usize {
             start += 1;
         }
-        let spans: Vec<Span> = labels
+        self.tab_hits.clear();
+        let mut x = area.x;
+        for (i, l) in labels.iter().enumerate().skip(start) {
+            let w = l.chars().count() as u16;
+            self.tab_hits.push((x, x + w, i));
+            x += w;
+            if i == self.active {
+                self.close_hit = (x - 2, x);
+            }
+        }
+        self.plus_hit = (x, x + 3);
+        let mut spans: Vec<Span> = labels
             .iter()
             .enumerate()
             .skip(start)
@@ -1025,6 +1271,7 @@ impl App {
                 Span::styled(l.as_str(), st)
             })
             .collect();
+        spans.push(Span::raw(" + "));
         f.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
@@ -1079,6 +1326,8 @@ impl App {
                     Prompt::NewAgent => "nome do agente novo",
                     Prompt::NewRoutine => "nome da rotina nova",
                     Prompt::OpenPath => "pasta do projeto",
+                    Prompt::NewFile => "novo arquivo (termine com / para criar pasta)",
+                    Prompt::RenameFile => "novo nome",
                 };
                 let text = format!(" {label}: {b}");
                 cursor = Some((area.x + text.chars().count() as u16, area.y));
@@ -1087,7 +1336,9 @@ impl App {
             Mode::Leader => LEADER_HINT.into(),
             Mode::Scroll => " ROLAGEM  setas · PgUp/PgDn · g topo · outra tecla volta".into(),
             _ if !self.msg.is_empty() => format!(" {}", self.msg),
-            _ if self.focus != Focus::Main => " Ctrl-A ? ajuda".into(),
+            _ if self.focus != Focus::Main => {
+                format!(" leve {} · Ctrl-A ? ajuda", env!("CARGO_PKG_VERSION"))
+            }
             _ => match self.tabs.get(self.active) {
                 Some(Tab::File(d)) if d.preview => {
                     " Markdown formatado · setas rolam · Ctrl-A v edita".into()
@@ -1103,7 +1354,10 @@ impl App {
             },
         };
         buf.set_stringn(area.x, area.y, &left, area.width as usize, st);
-        let right = format!("{} ", self.root.display());
+        let right = match ram_mb() {
+            Some(mb) => format!("RAM {mb} MB · {} ", self.root.display()),
+            None => format!("{} ", self.root.display()),
+        };
         let (lw, rw) = (left.chars().count(), right.chars().count());
         if lw + rw + 2 <= area.width as usize {
             buf.set_string(area.x + area.width - rw as u16, area.y, right, st);
@@ -1112,13 +1366,28 @@ impl App {
     }
 }
 
+/// Memória que o próprio leve ocupa agora, em MB (só no Linux).
+fn ram_mb() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    Some(pages * 4096 / (1024 * 1024))
+}
+
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(area.width), h.min(area.height));
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
 }
 
 /// Lista em janela sobre a tela; cada linha vem com o texto e se deve ficar apagada.
-fn draw_list(f: &mut Frame, title: &str, footer: &str, empty: &str, rows: Vec<(String, bool)>, sel: usize) {
+/// Devolve a área das linhas e a primeira linha visível, para o clique do mouse.
+fn draw_list(
+    f: &mut Frame,
+    title: &str,
+    footer: &str,
+    empty: &str,
+    rows: Vec<(String, bool)>,
+    sel: usize,
+) -> Option<(Rect, usize)> {
     let full = f.area();
     let area = centered(full, full.width.saturating_sub(8).max(20), full.height.saturating_sub(4).max(6));
     f.render_widget(Clear, area);
@@ -1127,7 +1396,7 @@ fn draw_list(f: &mut Frame, title: &str, footer: &str, empty: &str, rows: Vec<(S
     f.render_widget(block, area);
     if rows.is_empty() {
         f.render_widget(Paragraph::new(empty), inner);
-        return;
+        return Some((inner, 0));
     }
     let h = inner.height as usize;
     let top = (sel + 1).saturating_sub(h);
@@ -1144,6 +1413,7 @@ fn draw_list(f: &mut Frame, title: &str, footer: &str, empty: &str, rows: Vec<(S
         buf.set_style(Rect::new(inner.x, y, inner.width, 1), st);
         buf.set_stringn(inner.x, y, text, inner.width as usize, st);
     }
+    Some((inner, top))
 }
 
 fn render_term(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
@@ -1176,6 +1446,22 @@ fn render_term(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) -> Option<(
     })
 }
 
+/// O que roda depois de cada leva de eventos, no terminal e na janela.
+fn housekeeping(app: &mut App, last_save: &mut Instant) {
+    if let Some(path) = app.switch.take() {
+        // Os terminais do workspace anterior terminam; o estado dele fica salvo.
+        app.save();
+        let next_id = app.next_id;
+        *app = App::new(path, app.tx.clone());
+        app.next_id = next_id;
+    }
+    app.tick();
+    if app.dirty && last_save.elapsed() >= AUTOSAVE {
+        app.save();
+        *last_save = Instant::now();
+    }
+}
+
 fn run(terminal: &mut DefaultTerminal, app: &mut App, rx: Receiver<Msg>) -> std::io::Result<()> {
     let mut last_save = Instant::now();
     loop {
@@ -1191,35 +1477,36 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App, rx: Receiver<Msg>) -> std:
         if app.quit {
             return Ok(());
         }
-        if let Some(path) = app.switch.take() {
-            // Os terminais do workspace anterior terminam; o estado dele fica salvo.
-            app.save();
-            let next_id = app.next_id;
-            *app = App::new(path, app.tx.clone());
-            app.next_id = next_id;
-        }
-        app.tick();
-        if app.dirty && last_save.elapsed() >= AUTOSAVE {
-            app.save();
-            last_save = Instant::now();
-        }
+        housekeeping(app, &mut last_save);
     }
 }
 
+const USAGE: &str = "uso: leve [--janela | --terminal] [pasta]
+
+  --janela    abre na janela própria do leve
+  --terminal  roda dentro do terminal atual
+Sem opção: dentro de um terminal, usa o terminal; aberto pelo ícone, abre a janela.
+";
+
 fn main() {
-    let arg = std::env::args().nth(1);
-    match arg.as_deref() {
-        Some("-h" | "--help") => {
-            println!("uso: leve [pasta]\n\n{HELP}");
-            return;
+    let mut folder = None;
+    let mut window = !std::io::stdout().is_terminal();
+    for a in std::env::args().skip(1) {
+        match a.as_str() {
+            "-h" | "--help" => {
+                println!("{USAGE}\n{HELP}");
+                return;
+            }
+            "-V" | "--version" => {
+                println!("leve {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--janela" => window = true,
+            "--terminal" => window = false,
+            _ => folder = Some(a),
         }
-        Some("-V" | "--version") => {
-            println!("leve {}", env!("CARGO_PKG_VERSION"));
-            return;
-        }
-        _ => {}
     }
-    let root = match std::fs::canonicalize(arg.as_deref().unwrap_or(".")) {
+    let root = match std::fs::canonicalize(folder.as_deref().unwrap_or(".")) {
         Ok(p) if p.is_dir() => p,
         _ => {
             eprintln!("leve: pasta inválida");
@@ -1228,13 +1515,23 @@ fn main() {
     };
     let (tx, rx) = mpsc::channel();
     // Aberto sem pasta e fora de um projeto (pelo ícone, por exemplo): pergunta qual.
-    let ask = arg.is_none() && state::home().is_some_and(|h| h == root);
+    let ask = folder.is_none() && state::home().is_some_and(|h| h == root);
     let mut app = App::new(root, tx.clone());
     if ask {
         app.mode = Mode::Workspaces(state::workspaces(), 0);
     }
+    if window {
+        #[cfg(feature = "janela")]
+        if let Err(e) = janela::run(app, rx) {
+            eprintln!("leve: não consegui abrir a janela ({e}). Rode dentro de um terminal: leve --terminal");
+            std::process::exit(1);
+        }
+        #[cfg(not(feature = "janela"))]
+        eprintln!("leve: este binário foi compilado sem a janela própria; rode dentro de um terminal");
+        return;
+    }
     let mut terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), EnableBracketedPaste);
+    let _ = execute!(std::io::stdout(), EnableBracketedPaste, EnableMouseCapture);
     std::thread::spawn(move || {
         while let Ok(ev) = event::read() {
             if tx.send(Msg::Input(ev)).is_err() {
@@ -1244,7 +1541,7 @@ fn main() {
     });
     let res = run(&mut terminal, &mut app, rx);
     app.save();
-    let _ = execute!(std::io::stdout(), DisableBracketedPaste);
+    let _ = execute!(std::io::stdout(), DisableMouseCapture, DisableBracketedPaste);
     ratatui::restore();
     if let Err(e) = res {
         eprintln!("leve: {e}");

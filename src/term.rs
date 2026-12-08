@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use serde::{Deserialize, Serialize};
 
 const SCROLLBACK: usize = 5000;
@@ -278,6 +278,40 @@ impl Term {
         } else {
             self.write(text.replace('\n', "\r").as_bytes());
         }
+    }
+
+    /// Evento de mouse no formato que o programa pediu; `None` se ele não pediu mouse.
+    pub fn mouse(&self, kind: MouseEventKind, x: u16, y: u16) -> Option<Vec<u8>> {
+        use vt100::MouseProtocolEncoding as E;
+        use vt100::MouseProtocolMode as M;
+        let s = self.parser.screen();
+        let mode = s.mouse_protocol_mode();
+        if !self.alive || matches!(mode, M::None) {
+            return None;
+        }
+        let btn = |b: MouseButton| match b {
+            MouseButton::Left => 0u8,
+            MouseButton::Middle => 1,
+            MouseButton::Right => 2,
+        };
+        let motion = matches!(mode, M::ButtonMotion | M::AnyMotion);
+        let (code, release) = match kind {
+            MouseEventKind::Down(b) => (btn(b), false),
+            MouseEventKind::Up(b) if !matches!(mode, M::Press) => (btn(b), true),
+            MouseEventKind::Drag(b) if motion => (btn(b) + 32, false),
+            MouseEventKind::Moved if matches!(mode, M::AnyMotion) => (35, false),
+            MouseEventKind::ScrollUp => (64, false),
+            MouseEventKind::ScrollDown => (65, false),
+            _ => return Some(Vec::new()),
+        };
+        Some(match s.mouse_protocol_encoding() {
+            E::Sgr => format!("\x1b[<{code};{};{}{}", x + 1, y + 1, if release { 'm' } else { 'M' })
+                .into_bytes(),
+            _ => {
+                let c = if release { 3 } else { code };
+                vec![0x1b, b'[', b'M', 32 + c, (x + 33).min(255) as u8, (y + 33).min(255) as u8]
+            }
+        })
     }
 
     pub fn scroll(&mut self, delta: isize) {

@@ -1,0 +1,588 @@
+//! Janela própria do leve: desenha a grade de letras direto em pixels, com fonte
+//! embutida, sem depender de nenhum terminal instalado. A interface é a mesma do
+//! modo terminal; aqui só mudam a tela e a origem do teclado e do mouse.
+
+use std::collections::HashMap;
+use std::num::NonZeroU32;
+use std::rc::Rc;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+
+use copypasta::ClipboardProvider;
+use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier};
+use ratatui::Terminal;
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, MouseScrollDelta, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+use winit::window::{Icon, Window, WindowId};
+
+use crate::term::Msg;
+use crate::{housekeeping, App, AUTOSAVE};
+
+const FONT: &[u8] = include_bytes!("../assets/DejaVuSansMono.ttf");
+const ICON: &[u8] = include_bytes!("../assets/leve.png");
+const FONT_PT: f32 = 15.0;
+const BG: u32 = 0x1b1d23;
+const FG: u32 = 0xd8dae0;
+const ANSI: [u32; 16] = [
+    0x1b1d23, 0xe0606b, 0x8cc570, 0xe0b050, 0x5fa8ee, 0xc27be0, 0x4fbcc8, 0xb8bcc6, 0x5d6370,
+    0xf07882, 0xa5d889, 0xf0c674, 0x7dbcf5, 0xd595ee, 0x6fd2dc, 0xf2f3f5,
+];
+
+type Clip = Box<dyn ClipboardProvider>;
+
+fn rgb(c: Color, default: u32) -> u32 {
+    let idx = |i: u8| -> u32 {
+        match i {
+            0..=15 => ANSI[i as usize],
+            16..=231 => {
+                let v = |n: u8| if n == 0 { 0 } else { 55 + 40 * n as u32 };
+                let i = i - 16;
+                v(i / 36) << 16 | v(i / 6 % 6) << 8 | v(i % 6)
+            }
+            _ => (8 + 10 * (i as u32 - 232)) * 0x010101,
+        }
+    };
+    match c {
+        Color::Reset => default,
+        Color::Black => ANSI[0],
+        Color::Red => ANSI[1],
+        Color::Green => ANSI[2],
+        Color::Yellow => ANSI[3],
+        Color::Blue => ANSI[4],
+        Color::Magenta => ANSI[5],
+        Color::Cyan => ANSI[6],
+        Color::Gray => ANSI[7],
+        Color::DarkGray => ANSI[8],
+        Color::LightRed => ANSI[9],
+        Color::LightGreen => ANSI[10],
+        Color::LightYellow => ANSI[11],
+        Color::LightBlue => ANSI[12],
+        Color::LightMagenta => ANSI[13],
+        Color::LightCyan => ANSI[14],
+        Color::White => ANSI[15],
+        Color::Indexed(i) => idx(i),
+        Color::Rgb(r, g, b) => (r as u32) << 16 | (g as u32) << 8 | b as u32,
+    }
+}
+
+/// Mistura `fg` sobre `bg` com cobertura `a` (0 a 255).
+fn blend(bg: u32, fg: u32, a: u32) -> u32 {
+    let ch = |s: u32| ((fg >> s & 255) * a + (bg >> s & 255) * (255 - a)) / 255;
+    ch(16) << 16 | ch(8) << 8 | ch(0)
+}
+
+/// Linhas de moldura: (esquerda, direita, cima, baixo).
+fn frame(c: char) -> Option<(bool, bool, bool, bool)> {
+    Some(match c {
+        '─' => (true, true, false, false),
+        '│' => (false, false, true, true),
+        '┌' | '╭' => (false, true, false, true),
+        '┐' | '╮' => (true, false, false, true),
+        '└' | '╰' => (false, true, true, false),
+        '┘' | '╯' => (true, false, true, false),
+        '├' => (false, true, true, true),
+        '┤' => (true, false, true, true),
+        '┬' => (true, true, false, true),
+        '┴' => (true, true, true, false),
+        '┼' => (true, true, true, true),
+        _ => return None,
+    })
+}
+
+struct Glyph {
+    w: usize,
+    h: usize,
+    x: i32,
+    y: i32,
+    cover: Vec<u8>,
+}
+
+struct Screen {
+    window: Rc<Window>,
+    surface: softbuffer::Surface<Rc<Window>, Rc<Window>>,
+    clip: Option<Clip>,
+    w: usize,
+    h: usize,
+}
+
+struct Gui {
+    app: App,
+    term: Terminal<TestBackend>,
+    screen: Option<Screen>,
+    font: fontdue::Font,
+    glyphs: HashMap<char, Glyph>,
+    zoom: f32,
+    px: f32,
+    cw: usize,
+    ch: usize,
+    ascent: i32,
+    mods: ModifiersState,
+    cell: (u16, u16),
+    pressed: Option<MouseButton>,
+    wheel: f64,
+    /// Seleção de texto com o mouse: (começo, fim, área em que vale).
+    sel: Option<((u16, u16), (u16, u16), Rect)>,
+    last_save: Instant,
+}
+
+impl Gui {
+    fn set_font(&mut self, scale: f64) {
+        self.px = (FONT_PT * self.zoom * scale as f32).round().max(6.0);
+        let lm = self.font.horizontal_line_metrics(self.px);
+        let (asc, line) = lm.map_or((self.px, self.px * 1.2), |m| (m.ascent, m.new_line_size));
+        self.ascent = asc.round() as i32;
+        self.ch = line.ceil().max(1.0) as usize;
+        self.cw = self.font.metrics('M', self.px).advance_width.ceil().max(1.0) as usize;
+        self.glyphs.clear();
+    }
+
+    fn fit(&mut self) {
+        let Some(s) = &mut self.screen else { return };
+        let size = s.window.inner_size();
+        (s.w, s.h) = (size.width as usize, size.height as usize);
+        if let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) {
+            let _ = s.surface.resize(w, h);
+        }
+        let cols = (s.w / self.cw).clamp(20, 1000) as u16;
+        let rows = (s.h / self.ch).clamp(5, 500) as u16;
+        self.term.backend_mut().resize(cols, rows);
+        s.window.request_redraw();
+    }
+
+    fn redraw(&self) {
+        if let Some(s) = &self.screen {
+            s.window.request_redraw();
+        }
+    }
+
+    fn send(&mut self, ev: Event) {
+        self.app.on_msg(Msg::Input(ev));
+        self.redraw();
+    }
+
+    fn mouse(&mut self, kind: MouseEventKind) {
+        let mut modifiers = KeyModifiers::NONE;
+        modifiers.set(KeyModifiers::SHIFT, self.mods.shift_key());
+        modifiers.set(KeyModifiers::CONTROL, self.mods.control_key());
+        modifiers.set(KeyModifiers::ALT, self.mods.alt_key());
+        self.send(Event::Mouse(MouseEvent { kind, column: self.cell.0, row: self.cell.1, modifiers }));
+    }
+
+    fn selected(&self, x: u16, y: u16) -> bool {
+        let Some((a, b, r)) = self.sel else { return false };
+        let (a, b) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
+        let in_rect = x >= r.x && x < r.x + r.width;
+        in_rect && (y, x) >= (a.1, a.0) && (y, x) <= (b.1, b.0)
+    }
+
+    /// Texto da seleção, linha a linha, sem os espaços do fim.
+    fn selection_text(&self) -> String {
+        let buf = self.term.backend().buffer();
+        let mut out = String::new();
+        for y in 0..buf.area.height {
+            let mut line = String::new();
+            for x in 0..buf.area.width {
+                if self.selected(x, y) {
+                    line.push_str(buf[(x, y)].symbol());
+                }
+            }
+            if !line.is_empty() {
+                out.push_str(line.trim_end());
+                out.push('\n');
+            }
+        }
+        out.trim_end().to_owned()
+    }
+
+    fn key(&mut self, ev: winit::event::KeyEvent) {
+        let (ctrl, alt, shift) = (self.mods.control_key(), self.mods.alt_key(), self.mods.shift_key());
+        let mut m = KeyModifiers::NONE;
+        m.set(KeyModifiers::CONTROL, ctrl);
+        m.set(KeyModifiers::ALT, alt);
+        m.set(KeyModifiers::SHIFT, shift);
+        let code = match &ev.logical_key {
+            Key::Named(n) => match n {
+                NamedKey::Insert if shift => return self.paste(),
+                NamedKey::Enter => KeyCode::Enter,
+                NamedKey::Tab if shift => KeyCode::BackTab,
+                NamedKey::Tab => KeyCode::Tab,
+                NamedKey::Backspace => KeyCode::Backspace,
+                NamedKey::Escape => KeyCode::Esc,
+                NamedKey::ArrowUp => KeyCode::Up,
+                NamedKey::ArrowDown => KeyCode::Down,
+                NamedKey::ArrowLeft => KeyCode::Left,
+                NamedKey::ArrowRight => KeyCode::Right,
+                NamedKey::Home => KeyCode::Home,
+                NamedKey::End => KeyCode::End,
+                NamedKey::PageUp => KeyCode::PageUp,
+                NamedKey::PageDown => KeyCode::PageDown,
+                NamedKey::Delete => KeyCode::Delete,
+                NamedKey::Insert => KeyCode::Insert,
+                NamedKey::Space => KeyCode::Char(' '),
+                NamedKey::F1 => KeyCode::F(1),
+                NamedKey::F2 => KeyCode::F(2),
+                NamedKey::F3 => KeyCode::F(3),
+                NamedKey::F4 => KeyCode::F(4),
+                NamedKey::F5 => KeyCode::F(5),
+                NamedKey::F6 => KeyCode::F(6),
+                NamedKey::F7 => KeyCode::F(7),
+                NamedKey::F8 => KeyCode::F(8),
+                NamedKey::F9 => KeyCode::F(9),
+                NamedKey::F10 => KeyCode::F(10),
+                NamedKey::F11 => KeyCode::F(11),
+                NamedKey::F12 => KeyCode::F(12),
+                _ => return,
+            },
+            Key::Character(s) if ctrl || alt => {
+                let Some(c) = s.chars().next() else { return };
+                let c = c.to_ascii_lowercase();
+                // Numa aba de arquivo, Ctrl-V e Ctrl-C valem como em qualquer editor;
+                // no terminal eles pertencem ao programa, então lá é com Shift.
+                let file = self.app.focus == crate::Focus::Main
+                    && matches!(self.app.tabs.get(self.app.active), Some(crate::Tab::File(_)));
+                match c {
+                    'v' if ctrl && (shift || file) => return self.paste(),
+                    'c' if ctrl && (shift || (file && self.sel.is_some())) => return self.copy(),
+                    '=' | '+' if ctrl => return self.zoom_by(1.1),
+                    '-' if ctrl => return self.zoom_by(1.0 / 1.1),
+                    '0' if ctrl => return self.zoom_by(0.0),
+                    _ => KeyCode::Char(c),
+                }
+            }
+            // Letras e acentos: o texto já vem composto pelo teclado do sistema.
+            _ => {
+                let Some(text) = ev.text else { return };
+                self.sel = None;
+                for c in text.chars().filter(|c| !c.is_control()) {
+                    self.app.on_msg(Msg::Input(Event::Key(KeyEvent::new(
+                        KeyCode::Char(c),
+                        KeyModifiers::NONE,
+                    ))));
+                }
+                return self.redraw();
+            }
+        };
+        self.sel = None;
+        self.send(Event::Key(KeyEvent::new(code, m)));
+    }
+
+    fn zoom_by(&mut self, factor: f32) {
+        self.zoom = if factor == 0.0 { 1.0 } else { (self.zoom * factor).clamp(0.5, 3.0) };
+        let scale = self.screen.as_ref().map_or(1.0, |s| s.window.scale_factor());
+        self.set_font(scale);
+        self.fit();
+    }
+
+    fn paste(&mut self) {
+        let text = self.screen.as_mut().and_then(|s| s.clip.as_mut()?.get_contents().ok());
+        if let Some(t) = text.filter(|t| !t.is_empty()) {
+            self.send(Event::Paste(t));
+        }
+    }
+
+    fn copy(&mut self) {
+        let text = self.selection_text();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(c) = self.screen.as_mut().and_then(|s| s.clip.as_mut()) {
+            let _ = c.set_contents(text);
+        }
+    }
+
+    fn glyph(&mut self, c: char) -> &Glyph {
+        let (font, px) = (&self.font, self.px);
+        self.glyphs.entry(c).or_insert_with(|| {
+            let (m, cover) = font.rasterize(c, px);
+            Glyph { w: m.width, h: m.height, x: m.xmin, y: m.ymin, cover }
+        })
+    }
+
+    fn paint(&mut self) {
+        if self.term.draw(|f| self.app.draw(f)).is_err() {
+            return;
+        }
+        let cursor = self.app.cursor;
+        let (cw, ch, ascent) = (self.cw, self.ch, self.ascent);
+        let area = self.term.backend().buffer().area;
+        let Some((sw, sh)) = self.screen.as_ref().map(|s| (s.w, s.h)) else { return };
+        if sw == 0 || sh == 0 {
+            return;
+        }
+        let mut px = vec![BG; sw * sh];
+        let rect = |px: &mut [u32], x0: usize, y0: usize, w: usize, h: usize, color: u32| {
+            for y in y0..(y0 + h).min(sh) {
+                let row = y * sw;
+                px[row + x0.min(sw)..row + (x0 + w).min(sw)].fill(color);
+            }
+        };
+        let thick = (self.px / 12.0).round().max(1.0) as usize;
+        for y in 0..area.height {
+            for x in 0..area.width {
+                let cell = &self.term.backend().buffer()[(x, y)];
+                let (mut fg, mut bg) = (rgb(cell.fg, FG), rgb(cell.bg, BG));
+                let md = cell.modifier;
+                let on_cursor = cursor == Some((x, y));
+                if md.contains(Modifier::REVERSED) != (on_cursor || self.selected(x, y)) {
+                    std::mem::swap(&mut fg, &mut bg);
+                }
+                if md.contains(Modifier::DIM) {
+                    fg = blend(bg, fg, 150);
+                }
+                let c = cell.symbol().chars().next().unwrap_or(' ');
+                let (x0, y0) = (x as usize * cw, y as usize * ch);
+                rect(&mut px, x0, y0, cw, ch, bg);
+                if md.contains(Modifier::UNDERLINED) {
+                    rect(&mut px, x0, y0 + ch - thick - 1, cw, thick, fg);
+                }
+                let (mx, my) = (x0 + (cw - thick.min(cw)) / 2, y0 + (ch - thick.min(ch)) / 2);
+                match c {
+                    ' ' => {}
+                    '█' => rect(&mut px, x0, y0, cw, ch, fg),
+                    '▀' => rect(&mut px, x0, y0, cw, ch / 2, fg),
+                    '▄' => rect(&mut px, x0, y0 + ch / 2, cw, ch - ch / 2, fg),
+                    _ => match frame(c) {
+                        Some((l, r, u, d)) => {
+                            if l {
+                                rect(&mut px, x0, my, mx - x0 + thick, thick, fg);
+                            }
+                            if r {
+                                rect(&mut px, mx, my, x0 + cw - mx, thick, fg);
+                            }
+                            if u {
+                                rect(&mut px, mx, y0, thick, my - y0 + thick, fg);
+                            }
+                            if d {
+                                rect(&mut px, mx, my, thick, y0 + ch - my, fg);
+                            }
+                        }
+                        None => {
+                            let bold = md.contains(Modifier::BOLD) as i32;
+                            let g = self.glyph(c);
+                            let (gx, gy) = (x0 as i32 + g.x, y0 as i32 + ascent - g.h as i32 - g.y);
+                            for row in 0..g.h {
+                                let py = gy + row as i32;
+                                if py < 0 || py as usize >= sh {
+                                    continue;
+                                }
+                                for col in 0..g.w {
+                                    let a = g.cover[row * g.w + col] as u32;
+                                    // Negrito: a mesma letra repetida um pixel ao lado.
+                                    for shift in 0..=bold {
+                                        let pxx = gx + col as i32 + shift;
+                                        if a > 0 && pxx >= 0 && (pxx as usize) < sw {
+                                            let i = py as usize * sw + pxx as usize;
+                                            px[i] = blend(px[i], fg, a);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                }
+            }
+        }
+        let Some(s) = &mut self.screen else { return };
+        if let Ok(mut frame) = s.surface.buffer_mut() {
+            if frame.len() == px.len() {
+                frame.copy_from_slice(&px);
+                s.window.pre_present_notify();
+                let _ = frame.present();
+            }
+        }
+    }
+}
+
+fn clipboard(window: &Window) -> Option<Clip> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Ok(RawDisplayHandle::Wayland(h)) = window.display_handle().map(|d| d.as_raw()) {
+        // Seguro: o ponteiro vem da própria janela, que vive mais que a área de transferência.
+        let (_, clip) = unsafe {
+            copypasta::wayland_clipboard::create_clipboards_from_external(h.display.as_ptr())
+        };
+        return Some(Box::new(clip));
+    }
+    let _ = window;
+    copypasta::ClipboardContext::new().ok().map(|c| Box::new(c) as Clip)
+}
+
+impl ApplicationHandler<Msg> for Gui {
+    fn resumed(&mut self, el: &ActiveEventLoop) {
+        if self.screen.is_some() {
+            return;
+        }
+        let icon = image::load_from_memory(ICON).ok().and_then(|i| {
+            let i = i.into_rgba8();
+            let (w, h) = i.dimensions();
+            Icon::from_rgba(i.into_raw(), w, h).ok()
+        });
+        let mut attrs = Window::default_attributes()
+            .with_title("leve")
+            .with_inner_size(LogicalSize::new(1180.0, 760.0))
+            .with_window_icon(icon);
+        // O nome "leve" liga a janela ao atalho leve.desktop, que traz o ícone.
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland as Wl;
+            use winit::platform::x11::WindowAttributesExtX11 as X;
+            attrs = Wl::with_name(attrs, "leve", "leve");
+            attrs = X::with_name(attrs, "leve", "leve");
+        }
+        let Ok(window) = el.create_window(attrs).map(Rc::new) else { return el.exit() };
+        let surface = softbuffer::Context::new(window.clone())
+            .and_then(|c| softbuffer::Surface::new(&c, window.clone()));
+        let Ok(surface) = surface else { return el.exit() };
+        let scale = window.scale_factor();
+        let clip = clipboard(&window);
+        self.screen = Some(Screen { window, surface, clip, w: 0, h: 0 });
+        self.set_font(scale);
+        self.fit();
+    }
+
+    fn user_event(&mut self, _: &ActiveEventLoop, msg: Msg) {
+        self.app.on_msg(msg);
+        self.redraw();
+    }
+
+    fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => {
+                // Mesmo caminho do Ctrl-A q: avisa se há arquivo não salvo.
+                self.app.leader(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::NONE));
+                self.redraw();
+            }
+            WindowEvent::Resized(_) => self.fit(),
+            WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                self.set_font(scale_factor);
+                self.fit();
+            }
+            WindowEvent::RedrawRequested => self.paint(),
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
+                self.key(event)
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let size = self.term.backend().buffer().area;
+                let cell = (
+                    ((position.x.max(0.0) as usize / self.cw) as u16).min(size.width.saturating_sub(1)),
+                    ((position.y.max(0.0) as usize / self.ch) as u16).min(size.height.saturating_sub(1)),
+                );
+                if cell != self.cell {
+                    self.cell = cell;
+                    match self.pressed {
+                        Some(b) => {
+                            if let (MouseButton::Left, Some(sel)) = (b, &mut self.sel) {
+                                sel.1 = cell;
+                            }
+                            self.mouse(MouseEventKind::Drag(b));
+                        }
+                        None => self.mouse(MouseEventKind::Moved),
+                    }
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let b = match button {
+                    winit::event::MouseButton::Left => MouseButton::Left,
+                    winit::event::MouseButton::Right => MouseButton::Right,
+                    winit::event::MouseButton::Middle => MouseButton::Middle,
+                    _ => return,
+                };
+                if state == ElementState::Pressed {
+                    self.pressed = Some(b);
+                    if b == MouseButton::Left {
+                        // A seleção vale dentro da área em que começou (árvore ou aba).
+                        let (x, y) = self.cell;
+                        let inside = |r: Rect| x >= r.x && x < r.x + r.width && y >= r.y;
+                        let area = [self.app.main, self.app.side]
+                            .into_iter()
+                            .find(|r| inside(*r))
+                            .unwrap_or(self.term.backend().buffer().area);
+                        self.sel = Some((self.cell, self.cell, area));
+                    }
+                    self.mouse(MouseEventKind::Down(b));
+                } else {
+                    self.pressed = None;
+                    if b == MouseButton::Left {
+                        // Arrastou: copia. Só clicou: não há seleção.
+                        match self.sel {
+                            Some((a, z, _)) if a != z => self.copy(),
+                            _ => self.sel = None,
+                        }
+                    }
+                    self.mouse(MouseEventKind::Up(b));
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                self.wheel += match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y as f64,
+                    MouseScrollDelta::PixelDelta(p) => p.y / self.ch as f64,
+                };
+                while self.wheel.abs() >= 1.0 {
+                    let up = self.wheel > 0.0;
+                    self.wheel -= if up { 1.0 } else { -1.0 };
+                    self.sel = None;
+                    self.mouse(if up { MouseEventKind::ScrollUp } else { MouseEventKind::ScrollDown });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.app.quit {
+            self.app.save();
+            return el.exit();
+        }
+        let before = self.app.root.clone();
+        housekeeping(&mut self.app, &mut self.last_save);
+        if before != self.app.root {
+            self.redraw();
+        }
+        el.set_control_flow(ControlFlow::WaitUntil(Instant::now() + AUTOSAVE.min(Duration::from_secs(5))));
+    }
+}
+
+pub fn run(app: App, rx: Receiver<Msg>) -> Result<(), String> {
+    // Programas abertos dentro do leve podem usar cores de 24 bits.
+    std::env::set_var("COLORTERM", "truecolor");
+    let el = EventLoop::<Msg>::with_user_event().build().map_err(|e| e.to_string())?;
+    let proxy = el.create_proxy();
+    // A saída dos terminais chega por canal; esta ponte acorda a janela.
+    std::thread::spawn(move || {
+        while let Ok(msg) = rx.recv() {
+            if proxy.send_event(msg).is_err() {
+                break;
+            }
+        }
+    });
+    let font = fontdue::Font::from_bytes(FONT, fontdue::FontSettings::default())?;
+    let term = Terminal::new(TestBackend::new(80, 24)).map_err(|e| e.to_string())?;
+    let mut gui = Gui {
+        app,
+        term,
+        screen: None,
+        font,
+        glyphs: HashMap::new(),
+        zoom: 1.0,
+        px: FONT_PT,
+        cw: 8,
+        ch: 16,
+        ascent: 12,
+        mods: ModifiersState::empty(),
+        cell: (0, 0),
+        pressed: None,
+        wheel: 0.0,
+        sel: None,
+        last_save: Instant::now(),
+    };
+    el.run_app(&mut gui).map_err(|e| e.to_string())
+}

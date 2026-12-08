@@ -4,7 +4,7 @@
 
 Editor de terminal leve, com Claude Code embutido. O mascote é a seriema, a ave corredora do cerrado.
 
-Um binário único de menos de 2 MB que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
+Um binário único de menos de 5 MB, com janela própria, que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
 
 ```
  1:README.md  2:build  3:claude 1
@@ -17,7 +17,9 @@ Um binário único de menos de 2 MB que junta árvore de pastas, abas de arquivo
 
 ## O que faz
 
-- **Árvore de pastas** na lateral, com navegação por teclado.
+- **Janela própria**, escrita em Rust, com a fonte embutida: não depende de nenhum terminal instalado. Dentro de um terminal (ou por SSH), o mesmo `leve` roda ali mesmo.
+- **Mouse:** clique em aba, arquivo, pasta, lista e no texto; a roda rola; × fecha a aba e + abre um terminal.
+- **Árvore de pastas** na lateral: abrir, criar, renomear e apagar arquivos.
 - **Abas de arquivo** com edição, salvar, busca e cores para as linguagens mais usadas.
 - **Markdown formatado** para leitura e **imagens** (PNG, JPEG, GIF, WebP, BMP) direto no terminal.
 - **Vários terminais**, cada um numa aba, com nome que você escolhe.
@@ -33,7 +35,7 @@ Um binário único de menos de 2 MB que junta árvore de pastas, abas de arquivo
 curl -fsSL https://raw.githubusercontent.com/joset1ag0/leve-code/main/install.sh | sh
 ```
 
-Em Linux x86_64 o instalador baixa o binário pronto para `~/.local/bin/leve`. Em outros sistemas ele compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado. No Linux ele também põe o ícone no menu de aplicativos e na área de trabalho.
+Em Linux x86_64 o instalador baixa o binário pronto para `~/.local/bin/leve` (precisa de glibc 2.31 ou mais nova, ou seja, Ubuntu 20.04, Debian 11 e posteriores). Em outros sistemas ele compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado. No Linux ele também põe o ícone no menu de aplicativos e na área de trabalho.
 
 ### Compilar à mão
 
@@ -46,16 +48,28 @@ cargo build --release
 cp target/release/leve ~/.local/bin/
 ```
 
-Para um binário estático, que roda em qualquer Linux da mesma arquitetura sem depender de bibliotecas do sistema:
+Para servidores sem tela há um binário estático, só de terminal (1,7 MB), que roda em qualquer Linux da mesma arquitetura. Ele está em cada versão publicada como `leve-x86_64-linux-terminal`, ou compile:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
-cargo build --release --target x86_64-unknown-linux-musl
+cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 ```
 
 O Claude Code é opcional: sem ele instalado, só a aba do Claude deixa de funcionar.
 
 ## Usar
+
+Pelo ícone, o leve abre na janela própria e pergunta qual workspace abrir. Pelo terminal:
+
+```bash
+leve              # roda no terminal atual, na pasta atual
+leve ~/projeto    # outra pasta
+leve --janela     # abre a janela própria
+```
+
+Na janela: arrastar o mouse seleciona e já copia; Ctrl-Shift-V cola (numa aba de arquivo, Ctrl-V também); Ctrl `+`, Ctrl `-` e Ctrl `0` mudam o tamanho da letra. Rodando dentro de outro terminal, a seleção de texto é a dele, segurando Shift.
+
+A barra de baixo mostra quanta memória o leve está usando, e Ctrl-A `?` mostra a versão.
 
 ```bash
 leve            # abre na pasta atual
@@ -90,7 +104,7 @@ Aberto sem pasta e fora de um projeto, como acontece pelo ícone, o leve pergunt
 | `q` | sair (tudo fica salvo) |
 | `Ctrl-A` | manda Ctrl-A ao terminal |
 
-**Na árvore:** setas movem, Enter abre o arquivo ou a pasta, seta para a esquerda fecha a pasta, `a` manda o arquivo ao Claude, `r` atualiza.
+**Na árvore:** setas movem, Enter abre o arquivo ou a pasta, seta para a esquerda fecha a pasta, `n` cria arquivo (ou pasta, terminando o nome com `/`), F2 renomeia, Delete apaga (pede confirmação e não vai para a lixeira), `a` manda o arquivo ao Claude, `r` atualiza.
 
 **No arquivo:** Ctrl-S salva, Ctrl-F busca (Enter com o campo vazio repete a última busca).
 
@@ -174,7 +188,9 @@ Um plugin ou extensão é código de terceiros rodando nos seus terminais e no C
 
 ## Limites
 
-- Não tem desfazer nem mouse.
+- Não tem desfazer.
+- A janela usa uma fonte embutida (DejaVu Sans Mono): emoji e alguns símbolos raros não aparecem.
+- No editor não há seleção com o teclado; copiar é arrastando o mouse.
 - As cores vêm de regras simples (comentário, texto, número, palavra-chave); não é uma análise completa da linguagem.
 - Arquivos de texto acima de 5 MB e binários que não são imagem não abrem; arquivo que não é UTF-8 abre somente para leitura.
 - Rotinas agendadas só rodam com o leve aberto.
@@ -195,6 +211,7 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/syntax.rs` | cores das linguagens |
 | `src/md.rs` | Markdown formatado |
 | `src/img.rs` | imagens |
+| `src/janela.rs` | janela própria: desenho das letras, teclado e mouse |
 | `src/auto.rs` | agentes e rotinas |
 | `src/skills.rs` | biblioteca de skills |
 | `src/plugins.rs` | plugins e extensões |
@@ -203,3 +220,5 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 ## Licença
 
 [MIT](LICENSE).
+
+A fonte embutida na janela é a DejaVu Sans Mono, distribuída sob a licença própria dela, em [assets/DejaVuSansMono-LICENCA.txt](assets/DejaVuSansMono-LICENCA.txt).

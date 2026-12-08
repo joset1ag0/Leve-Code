@@ -39,7 +39,8 @@ Comment=Editor de terminal leve com Claude Code
 Exec=$BIN/leve
 Path=$HOME
 Icon=$data/icons/leve.png
-Terminal=true
+Terminal=false
+StartupWMClass=leve
 Categories=Development;
 DESKTOP
         desk=$(xdg-user-dir DESKTOP 2>/dev/null || true)

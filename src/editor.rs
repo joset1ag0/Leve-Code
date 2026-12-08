@@ -227,6 +227,36 @@ impl Doc {
         self.cx = self.cx.min(self.len());
     }
 
+    /// Roda do mouse: positivo sobe. O cursor acompanha para ficar à vista.
+    pub fn wheel(&mut self, delta: isize, page: usize) {
+        let last = self.lines.len() as isize - 1;
+        if self.preview {
+            self.ptop = (self.ptop as isize - delta).clamp(0, last) as usize;
+            return;
+        }
+        self.top = (self.top as isize - delta).clamp(0, last) as usize;
+        self.cy = self.cy.clamp(self.top, (self.top + page.max(1) - 1).min(last as usize));
+        self.cx = self.cx.min(self.len());
+    }
+
+    /// Clique na posição (coluna, linha) da área do arquivo: leva o cursor para lá.
+    pub fn click(&mut self, x: u16, y: u16) {
+        if self.preview {
+            return;
+        }
+        let gutter = self.lines.len().to_string().len() + 1;
+        self.cy = (self.top + y as usize).min(self.lines.len() - 1);
+        let want = (x as usize).saturating_sub(gutter);
+        let chars: Vec<char> = self.lines[self.cy].chars().collect();
+        let mut cx = self.left.min(chars.len());
+        let mut col = 0;
+        while cx < chars.len() && col + cw(chars[cx]) <= want {
+            col += cw(chars[cx]);
+            cx += 1;
+        }
+        self.cx = cx;
+    }
+
     /// Procura a partir do cursor, dando a volta no fim do arquivo.
     pub fn find(&mut self, needle: &str) -> bool {
         if needle.is_empty() {
