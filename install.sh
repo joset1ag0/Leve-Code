@@ -8,10 +8,18 @@ BIN="${LEVE_BIN_DIR:-$HOME/.local/bin}"
 os=$(uname -s)
 arch=$(uname -m)
 
+# Binário pronto de cada sistema, como está nas versões publicadas.
+case "$os $arch" in
+    "Linux x86_64") file=leve-x86_64-linux ;;
+    "Darwin arm64") file=leve-aarch64-macos ;;
+    "Darwin x86_64") file=leve-x86_64-macos ;;
+    *) file='' ;;
+esac
+
 mkdir -p "$BIN"
-if [ "$os" = Linux ] && [ "$arch" = x86_64 ]; then
-    echo "baixando o leve para Linux x86_64..."
-    curl -fsSL "https://github.com/$REPO/releases/latest/download/leve-x86_64-linux" -o "$BIN/leve.tmp"
+if [ -n "$file" ]; then
+    echo "baixando o leve para $os $arch..."
+    curl -fsSL "https://github.com/$REPO/releases/latest/download/$file" -o "$BIN/leve.tmp"
     chmod +x "$BIN/leve.tmp"
     mv "$BIN/leve.tmp" "$BIN/leve"
 elif command -v cargo >/dev/null 2>&1; then
