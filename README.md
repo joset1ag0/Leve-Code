@@ -51,7 +51,7 @@ cargo build --release
 cp target/release/leve ~/.local/bin/
 ```
 
-Para servidores sem tela há um binário estático, só de terminal (1,8 MB), que roda em qualquer Linux da mesma arquitetura. Ele está em cada versão publicada como `leve-x86_64-linux-terminal`, ou compile:
+Para servidores sem tela há um binário estático, só de terminal (cerca de 2 MB), que roda em qualquer Linux da mesma arquitetura. Ele está em cada versão publicada como `leve-x86_64-linux-terminal`, ou compile:
 
 ```bash
 rustup target add x86_64-unknown-linux-musl
