@@ -204,6 +204,29 @@ impl Plugin {
     }
 }
 
+/// Endereço git de um repositório do GitHub, a partir do que a pessoa colou:
+/// o endereço da página, `github.com/dono/repo` ou só `dono/repo`.
+pub fn github_url(text: &str) -> Result<String, String> {
+    let t = text.trim().trim_end_matches('/');
+    if t.starts_with("git@") || t.ends_with(".git") {
+        return Ok(t.to_owned());
+    }
+    let path = t
+        .trim_start_matches("https://")
+        .trim_start_matches("http://")
+        .trim_start_matches("www.")
+        .trim_start_matches("github.com/");
+    let mut parts = path.split('/');
+    let ok = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    match (parts.next(), parts.next()) {
+        // O resto do caminho (/tree/main, /issues...) é da página, não do repositório.
+        (Some(owner), Some(repo)) if ok(owner) && ok(repo) => {
+            Ok(format!("https://github.com/{owner}/{repo}.git"))
+        }
+        _ => Err("cole o endereço do repositório no GitHub, ou dono/repositório".into()),
+    }
+}
+
 /// Comando que clona o repositório; roda num terminal para a senha/SSH aparecer.
 pub fn clone_cmd(url: &str) -> Result<(String, Vec<String>, PathBuf), String> {
     let url = url.trim();

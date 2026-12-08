@@ -14,6 +14,8 @@ pub enum Msg {
     Input(Event),
     Output(u64, Vec<u8>),
     Exited(u64),
+    /// Chamada do MCP interno: ferramenta, argumentos e por onde vai a resposta.
+    Ctl(String, serde_json::Value, Sender<Result<String, String>>),
     /// Lista nova das conversas recentes do Claude, para a tela inicial.
     Sessions(Vec<crate::sessions::Session>),
 }
@@ -170,6 +172,12 @@ impl Term {
                 for d in crate::plugins::claude_dirs() {
                     c.arg("--plugin-dir");
                     c.arg(d);
+                }
+                // O MCP interno deixa o Claude da aba operar o próprio leve.
+                #[cfg(unix)]
+                if let Some(config) = crate::mcp::claude_config() {
+                    c.arg("--mcp-config");
+                    c.arg(config);
                 }
                 c
             }

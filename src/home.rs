@@ -27,7 +27,7 @@ pub struct Big {
 }
 
 /// Quebra o texto em até `lines` linhas de `width` letras.
-fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
+pub(crate) fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
     let mut out = vec![String::new()];
     for word in text.split_whitespace() {
         let len = out.last().unwrap().chars().count();
@@ -67,6 +67,16 @@ impl App {
         let _ = self.scan.send(());
     }
 
+    /// Cores de (cartão, cartão escolhido, destaque, texto apagado). Na janela são
+    /// as da paleta dela; no terminal, as de 256 cores.
+    pub(crate) fn tones(&self) -> (Color, Color, Color, Color) {
+        if self.pixels {
+            (Color::Rgb(0x23, 0x26, 0x2e), Color::Rgb(0x2e, 0x32, 0x3d), Color::Rgb(0x5f, 0xa8, 0xee), Color::Rgb(0x9a, 0xa0, 0xad))
+        } else {
+            (Color::Indexed(235), Color::Indexed(238), Color::Indexed(75), Color::Indexed(246))
+        }
+    }
+
     /// Título: na janela vai com a fonte fina; no terminal, em negrito na grade.
     fn heading(&mut self, buf: &mut Buffer, at: (u16, u16), rows: u16, max: u16, text: &str, fg: Color) {
         if self.pixels {
@@ -83,12 +93,7 @@ impl App {
         if area.width < 24 || area.height < 8 {
             return;
         }
-        // Na janela as cores são as da paleta dela; no terminal, as de 256 cores.
-        let (card, card_sel, accent, soft) = if self.pixels {
-            (Color::Rgb(0x23, 0x26, 0x2e), Color::Rgb(0x2e, 0x32, 0x3d), Color::Rgb(0x5f, 0xa8, 0xee), Color::Rgb(0x9a, 0xa0, 0xad))
-        } else {
-            (Color::Indexed(235), Color::Indexed(238), Color::Indexed(75), Color::Indexed(246))
-        };
+        let (card, card_sel, accent, soft) = self.tones();
         let pad = if area.width >= 70 { 4 } else { 1 };
         let w = (area.width - 2 * pad).min(MAX_W);
         let x = area.x + pad;

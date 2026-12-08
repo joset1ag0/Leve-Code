@@ -251,10 +251,11 @@ impl Gui {
             Key::Character(s) if ctrl || alt => {
                 let Some(c) = s.chars().next() else { return };
                 let c = c.to_ascii_lowercase();
-                // Numa aba de arquivo, Ctrl-V e Ctrl-C valem como em qualquer editor;
+                // Num formulário e numa aba de arquivo, Ctrl-V e Ctrl-C valem como em qualquer editor;
                 // no terminal eles pertencem ao programa, então lá é com Shift.
-                let file = self.app.focus == crate::Focus::Main
-                    && matches!(self.app.tabs.get(self.app.active), Some(crate::Tab::File(_)));
+                let file = matches!(self.app.mode, crate::Mode::Form(_))
+                    || (self.app.focus == crate::Focus::Main
+                        && matches!(self.app.tabs.get(self.app.active), Some(crate::Tab::File(_))));
                 match c {
                     'v' if ctrl && (shift || file) => return self.paste(),
                     'c' if ctrl && (shift || (file && self.sel.is_some())) => return self.copy(),

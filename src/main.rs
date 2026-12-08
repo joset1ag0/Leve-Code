@@ -5,6 +5,9 @@ mod img;
 #[cfg(feature = "janela")]
 mod janela;
 mod md;
+#[cfg(unix)]
+mod mcp;
+mod panel;
 mod plugins;
 mod sessions;
 mod skills;
@@ -29,16 +32,17 @@ use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 
 use auto::{Agent, Routine};
 use editor::Doc;
 use home::Big;
 use img::Img;
+use panel::{Form, Hit};
 use plugins::{ExtCommand, Plugin, StoreItem};
 use sessions::Session;
-use skills::{Skill, Status};
+use skills::Skill;
 use state::{State, TabState};
 use syntax::Lang;
 use term::{encode_key, Kind, Msg, Term};
@@ -73,7 +77,7 @@ Ctrl-A é a tecla de comando. Depois dela:
           n novo arquivo · F2 renomeia · Delete apaga
           a manda o arquivo ao Claude · r atualiza
 Arquivo:  Ctrl-S salva · Ctrl-F busca (Enter vazio repete)
-Mouse:    clique em aba, arquivo, pasta, lista e no texto · roda rola
+Mouse:    clique em aba, arquivo, pasta, lista, botão e campo · roda rola
           × fecha a aba · + abre terminal
           na guia: botão direito renomeia · roda troca a cor
 Janela:   arrastar seleciona e copia · Ctrl-Shift-V cola (no arquivo, Ctrl-V)
@@ -102,6 +106,7 @@ enum Focus {
     Main,
 }
 
+#[derive(Clone)]
 enum Prompt {
     Rename,
     Find,
@@ -115,31 +120,20 @@ enum Prompt {
     /// Senha do cofre; o segundo campo diz se depois abre a lista de grupos.
     Unlock(String, bool),
     NewVault,
-    NewVaultPass(String),
-    /// Repetição da senha do cofre novo: (cofre, senha digitada antes).
-    NewVaultPass2(String, String),
     NewGroup(String),
-    /// Nome do segredo novo: (cofre, grupo).
-    SecretName(String, String),
-    /// Valor do segredo: (cofre, grupo, nome).
+    /// Segredo novo: (cofre, grupo).
+    NewSecret(String, String),
+    /// Valor novo de um segredo: (cofre, grupo, nome).
     SecretValue(String, String, String),
-}
-
-impl Prompt {
-    /// O que é digitado não aparece na tela.
-    fn masked(&self) -> bool {
-        matches!(
-            self,
-            Prompt::Unlock(..) | Prompt::NewVaultPass(_) | Prompt::NewVaultPass2(..) | Prompt::SecretValue(..)
-        )
-    }
+    /// Repositório do GitHub a instalar pela loja.
+    StoreRepo,
 }
 
 enum Mode {
     Normal,
     Leader,
     Scroll,
-    Prompt(Prompt, String),
+    Form(Form),
     Skills(Vec<Skill>, usize),
     Plugins(Vec<Plugin>, usize),
     Agents(Vec<Agent>, usize),
@@ -186,6 +180,12 @@ struct App {
     side: Rect,
     main: Rect,
     list_hit: Option<(Rect, usize)>,
+    /// Botões do painel aberto e a tecla que cada um vale.
+    btn_hits: Vec<(Rect, KeyCode)>,
+    form_hits: Vec<(Rect, Hit)>,
+    chip_hits: Vec<(Rect, usize)>,
+    /// Área da janela aberta por cima; clique fora dela fecha a lista.
+    panel_rect: Rect,
     cursor: Option<(u16, u16)>,
     /// Arquivo que espera o segundo Delete para ser apagado.
     del: Option<PathBuf>,
@@ -264,6 +264,10 @@ impl App {
             side: Rect::default(),
             main: Rect::default(),
             list_hit: None,
+            btn_hits: Vec::new(),
+            form_hits: Vec::new(),
+            chip_hits: Vec::new(),
+            panel_rect: Rect::default(),
             cursor: None,
             del: None,
             home: false,
@@ -563,6 +567,12 @@ impl App {
                     t.exited();
                 }
             }
+            Msg::Ctl(tool, args, reply) => {
+                #[cfg(unix)]
+                let _ = reply.send(self.ctl(&tool, &args));
+                #[cfg(not(unix))]
+                let _ = (tool, args, reply);
+            }
             Msg::Sessions(list) => {
                 self.home_sel = self.home_sel.min(list.len().saturating_sub(1));
                 self.sessions = list;
@@ -602,7 +612,12 @@ impl App {
                 }
                 return;
             }
-            Mode::Prompt(..) => return,
+            Mode::Form(_) => {
+                if left {
+                    self.form_click(x, y);
+                }
+                return;
+            }
             Mode::Skills(v, s) => Some((v.len(), s)),
             Mode::Plugins(v, s) => Some((v.len(), s)),
             Mode::Agents(v, s) => Some((v.len(), s)),
@@ -620,16 +635,23 @@ impl App {
                 if wheel > 0 { KeyCode::Up } else { KeyCode::Down }
             } else if !left {
                 return;
+            } else if let Some(&(_, key)) = self.btn_hits.iter().find(|(r, _)| inside(*r)) {
+                key
             } else {
                 match self.list_hit {
+                    // Clique numa linha escolhe; clique na linha já escolhida vale Enter.
                     Some((r, top)) if inside(r) => {
                         let row = top + (y - r.y) as usize;
                         if row >= len {
                             return;
                         }
-                        *sel = row;
+                        if *sel != row {
+                            *sel = row;
+                            return;
+                        }
                         KeyCode::Enter
                     }
+                    _ if inside(self.panel_rect) => return,
                     _ => KeyCode::Esc,
                 }
             };
@@ -719,7 +741,9 @@ impl App {
 
     fn on_paste(&mut self, s: &str) {
         match &mut self.mode {
-            Mode::Prompt(_, buf) => buf.push_str(s.lines().next().unwrap_or("")),
+            Mode::Form(form) => {
+                form.fields[form.focus].value.push_str(s.lines().next().unwrap_or(""));
+            }
             Mode::Normal if self.focus == Focus::Main => match self.tabs.get_mut(self.active) {
                 Some(Tab::Term(t)) => {
                     t.note_input(false, false);
@@ -734,22 +758,9 @@ impl App {
 
     fn on_key(&mut self, k: KeyEvent) {
         self.msg.clear();
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Help => {}
-            Mode::Prompt(kind, mut buf) => match k.code {
-                KeyCode::Esc => {}
-                KeyCode::Enter => self.commit(kind, buf),
-                KeyCode::Backspace => {
-                    buf.pop();
-                    self.mode = Mode::Prompt(kind, buf);
-                }
-                KeyCode::Char(c) if !ctrl => {
-                    buf.push(c);
-                    self.mode = Mode::Prompt(kind, buf);
-                }
-                _ => self.mode = Mode::Prompt(kind, buf),
-            },
+            Mode::Form(form) => self.form_key(k, form),
             Mode::Skills(items, sel) => self.skills_key(k, items, sel),
             Mode::Plugins(items, sel) => self.plugins_key(k, items, sel),
             Mode::Agents(items, sel) => self.agents_key(k, items, sel),
@@ -790,7 +801,10 @@ impl App {
             KeyCode::Char('t') => self.new_term(Kind::Shell, None),
             KeyCode::Char('c') => self.new_term(Kind::Claude, None),
             KeyCode::Char('r') => match self.active_term() {
-                Some(t) => self.mode = Mode::Prompt(Prompt::Rename, t.name.clone()),
+                Some(t) => {
+                    let name = t.name.clone();
+                    self.ask(Prompt::Rename, name);
+                }
                 None => self.msg = "renomear vale para terminal".into(),
             },
             KeyCode::Char('x') if n > 0 => {
@@ -831,13 +845,7 @@ impl App {
                 }
             }
             KeyCode::Char('l') => self.mode = Mode::Vaults(vault::list(), 0),
-            KeyCode::Char('j') => {
-                if plugins::store_fetched() {
-                    self.mode = Mode::Store(plugins::store(), 0);
-                } else {
-                    self.fetch_store();
-                }
-            }
+            KeyCode::Char('j') => self.open_store(),
             KeyCode::Char('e') => {
                 if self.focus == Focus::Main {
                     self.focus = Focus::Tree;
@@ -944,10 +952,10 @@ impl App {
             }
             KeyCode::F(2) => {
                 if let Some((_, _, name)) = sel {
-                    self.mode = Mode::Prompt(Prompt::RenameFile, name);
+                    self.ask(Prompt::RenameFile, name);
                 }
             }
-            KeyCode::Char('n') => self.mode = Mode::Prompt(Prompt::NewFile, String::new()),
+            KeyCode::Char('n') => self.ask(Prompt::NewFile, String::new()),
             KeyCode::Up | KeyCode::Char('k') => self.tree.step(-1),
             KeyCode::Down | KeyCode::Char('j') => self.tree.step(1),
             KeyCode::PageUp => self.tree.step(-(self.page as isize)),
@@ -983,7 +991,7 @@ impl App {
                     // Os segredos entram de novo a cada início; cofre trancado pede a senha.
                     match (secret_env(&self.vaults, t), k.code) {
                         (Err(v), KeyCode::Enter) => {
-                            self.mode = Mode::Prompt(Prompt::Unlock(v, false), String::new());
+                            self.ask(Prompt::Unlock(v, false), String::new());
                         }
                         (Err(_), KeyCode::Esc) if t.pending() => t.secrets = None,
                         (Ok(env), KeyCode::Enter) if !t.pending() => {
@@ -1007,183 +1015,9 @@ impl App {
                         Err(e) => format!("não salvei: {e}"),
                     }
                 }
-                KeyCode::Char('f') if ctrl => self.mode = Mode::Prompt(Prompt::Find, String::new()),
+                KeyCode::Char('f') if ctrl => self.ask(Prompt::Find, String::new()),
                 _ => d.key(&k, self.page),
             },
-        }
-    }
-
-    fn commit(&mut self, kind: Prompt, buf: String) {
-        let made = match kind {
-            Prompt::Rename => {
-                let name = buf.trim().to_owned();
-                if let (false, Some(t)) = (name.is_empty(), self.active_term()) {
-                    t.name = name;
-                }
-                return;
-            }
-            Prompt::Find => {
-                if !buf.is_empty() {
-                    self.last_find = buf;
-                }
-                if let Some(Tab::File(d)) = self.tabs.get_mut(self.active) {
-                    if !d.find(&self.last_find) {
-                        self.msg = "não encontrado".into();
-                    }
-                }
-                return;
-            }
-            Prompt::AddPlugin => {
-                match plugins::clone_cmd(&buf) {
-                    Ok((name, argv, cwd)) => self.run_in_term(format!("clone {name}"), argv, cwd),
-                    Err(e) => self.msg = e,
-                }
-                return;
-            }
-            Prompt::OpenPath => {
-                self.go_to(buf.trim());
-                return;
-            }
-            Prompt::Unlock(name, list) => {
-                match vault::open(&name, &buf) {
-                    Ok(v) => {
-                        self.vaults.insert(name.clone(), v);
-                        if list {
-                            self.open_groups(name, 0);
-                        }
-                    }
-                    Err(e) => self.msg = format!("não abri o cofre: {e}"),
-                }
-                return;
-            }
-            Prompt::NewVault => {
-                let name = buf.trim().to_owned();
-                match vault::valid_name(&name) {
-                    Ok(()) if vault::exists(&name) => self.msg = "já existe um cofre com esse nome".into(),
-                    Ok(()) => self.mode = Mode::Prompt(Prompt::NewVaultPass(name), String::new()),
-                    Err(e) => self.msg = e,
-                }
-                return;
-            }
-            Prompt::NewVaultPass(name) => {
-                if buf.chars().count() < vault::MIN_PASSWORD {
-                    self.msg = format!("a senha precisa de pelo menos {} caracteres", vault::MIN_PASSWORD);
-                } else {
-                    self.mode = Mode::Prompt(Prompt::NewVaultPass2(name, buf), String::new());
-                }
-                return;
-            }
-            Prompt::NewVaultPass2(name, pass) => {
-                if buf != pass {
-                    self.msg = "as senhas não conferem; o cofre não foi criado".into();
-                    return;
-                }
-                match vault::create(&name, &pass) {
-                    Ok(v) => {
-                        self.vaults.insert(name.clone(), v);
-                        self.open_groups(name, 0);
-                    }
-                    Err(e) => self.msg = format!("não criei o cofre: {e}"),
-                }
-                return;
-            }
-            Prompt::NewGroup(name) => {
-                let group = buf.trim().to_owned();
-                match vault::valid_name(&group) {
-                    Ok(()) => {
-                        self.vault_edit(&name, |g| {
-                            g.entry(group.clone()).or_default();
-                        });
-                        self.open_groups(name, 0);
-                        if let Mode::Groups(_, items, sel) = &mut self.mode {
-                            *sel = items.iter().position(|g| *g == group).unwrap_or(0);
-                        }
-                    }
-                    Err(e) => self.msg = e,
-                }
-                return;
-            }
-            Prompt::SecretName(name, group) => {
-                let key = buf.trim().to_owned();
-                match vault::valid_key(&key) {
-                    Ok(()) => self.mode = Mode::Prompt(Prompt::SecretValue(name, group, key), String::new()),
-                    Err(e) => self.msg = e,
-                }
-                return;
-            }
-            Prompt::SecretValue(name, group, key) => {
-                self.vault_edit(&name, |g| {
-                    g.entry(group.clone()).or_default().insert(key.clone(), buf);
-                });
-                self.open_secrets(name, group, 0);
-                if let Mode::Secrets(_, _, items, sel, _) = &mut self.mode {
-                    *sel = items.iter().position(|k| *k == key).unwrap_or(0);
-                }
-                return;
-            }
-            Prompt::NewFile | Prompt::RenameFile => {
-                let name = buf.trim();
-                let sel = self.tree.selected().map(|n| (n.path.clone(), n.is_dir));
-                if name.is_empty() || name.split('/').any(|p| p == "..") {
-                    self.msg = "nome inválido".into();
-                    return;
-                }
-                if matches!(kind, Prompt::RenameFile) {
-                    let Some((old, _)) = sel else { return };
-                    let new = old.with_file_name(name);
-                    let res = if new.exists() {
-                        Err("já existe um com esse nome".to_owned())
-                    } else {
-                        std::fs::rename(&old, &new).map_err(|e| e.to_string())
-                    };
-                    match res {
-                        Ok(()) => {
-                            // Abas abertas passam a apontar para o nome novo.
-                            for t in &mut self.tabs {
-                                let p = match t {
-                                    Tab::File(d) => &mut d.path,
-                                    Tab::Image(i) => &mut i.path,
-                                    Tab::Term(_) => continue,
-                                };
-                                if let Ok(rest) = p.strip_prefix(&old) {
-                                    *p = if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) };
-                                }
-                            }
-                        }
-                        Err(e) => self.msg = format!("não renomeei: {e}"),
-                    }
-                    self.tree.rebuild();
-                    return;
-                }
-                // Novo: dentro da pasta selecionada, ou ao lado do arquivo selecionado.
-                let dir = match sel {
-                    Some((p, true)) => p,
-                    Some((p, false)) => p.parent().map(Path::to_path_buf).unwrap_or(self.root.clone()),
-                    None => self.root.clone(),
-                };
-                let path = dir.join(name);
-                if name.ends_with('/') {
-                    if let Err(e) = std::fs::create_dir_all(&path) {
-                        self.msg = format!("não criei: {e}");
-                    }
-                    self.tree.rebuild();
-                    return;
-                }
-                path.parent()
-                    .map_or(Ok(()), std::fs::create_dir_all)
-                    .and_then(|()| std::fs::File::create_new(&path).map(|_| path))
-                    .map_err(|e| format!("não criei: {e}"))
-            }
-            Prompt::NewSkill => skills::create(buf.trim()),
-            Prompt::NewAgent => auto::create_agent(&self.root, buf.trim()),
-            Prompt::NewRoutine => auto::create_routine(&self.root, buf.trim()),
-        };
-        match made {
-            Ok(file) => {
-                self.open_file(file, true);
-                self.tree.rebuild();
-            }
-            Err(e) => self.msg = e,
         }
     }
 
@@ -1205,7 +1039,7 @@ impl App {
                 return;
             }
             KeyCode::Char('n') => {
-                self.mode = Mode::Prompt(Prompt::NewSkill, String::new());
+                self.ask(Prompt::NewSkill, String::new());
                 return;
             }
             _ => {}
@@ -1222,14 +1056,22 @@ impl App {
                 return;
             }
             KeyCode::Char('a') => {
-                self.mode = Mode::Prompt(Prompt::AddPlugin, String::new());
+                self.ask(Prompt::AddPlugin, String::new());
                 return;
+            }
+            KeyCode::Char('l') => {
+                self.langs = syntax::load();
+                return self.open_store();
             }
             KeyCode::Char('u') | KeyCode::Enter => {
                 if let Some(p) = items.get(sel) {
                     let (name, dir) = (p.name.clone(), p.dir.clone());
                     if k.code == KeyCode::Enter {
                         self.run_in_term(name, Vec::new(), dir);
+                    } else if !dir.join(".git").exists() {
+                        self.msg = format!("{name} veio da loja: atualize por lá (botão Loja)");
+                        self.mode = Mode::Plugins(items, sel);
+                        return;
                     } else {
                         let argv = ["git", "pull", "--ff-only"].map(String::from).to_vec();
                         self.run_in_term(format!("atualiza {name}"), argv, dir);
@@ -1262,7 +1104,7 @@ impl App {
             _ if nav(&k, items.len(), &mut sel) => {}
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('n') => {
-                self.mode = Mode::Prompt(Prompt::NewAgent, String::new());
+                self.ask(Prompt::NewAgent, String::new());
                 return;
             }
             KeyCode::Enter | KeyCode::Char('v') => {
@@ -1285,7 +1127,7 @@ impl App {
             _ if nav(&k, items.len(), &mut sel) => {}
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('n') => {
-                self.mode = Mode::Prompt(Prompt::NewRoutine, String::new());
+                self.ask(Prompt::NewRoutine, String::new());
                 return;
             }
             KeyCode::Enter | KeyCode::Char('v') => {
@@ -1323,7 +1165,7 @@ impl App {
             _ if nav(&k, items.len(), &mut sel) => {}
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('n') => {
-                self.mode = Mode::Prompt(Prompt::OpenPath, String::new());
+                self.ask(Prompt::OpenPath, String::new());
                 return;
             }
             KeyCode::Enter => {
@@ -1349,11 +1191,25 @@ impl App {
         }
     }
 
+    /// Abre a loja; na primeira vez, baixa o catálogo antes.
+    fn open_store(&mut self) {
+        if plugins::store_fetched() {
+            self.mode = Mode::Store(plugins::store(), 0);
+        } else {
+            self.fetch_store();
+        }
+    }
+
     fn store_key(&mut self, k: KeyEvent, mut items: Vec<StoreItem>, mut sel: usize) {
         match k.code {
             _ if nav(&k, items.len(), &mut sel) => {}
             KeyCode::Esc | KeyCode::Char('q') => return,
             KeyCode::Char('u') => return self.fetch_store(),
+            KeyCode::Char('g') => return self.ask(Prompt::StoreRepo, String::new()),
+            KeyCode::Char('i') => {
+                self.mode = Mode::Plugins(plugins::list(), 0);
+                return;
+            }
             KeyCode::Enter => {
                 if let Some(item) = items.get(sel) {
                     self.msg = plugins::store_install(item).unwrap_or_else(|e| e);
@@ -1403,14 +1259,14 @@ impl App {
             _ if nav(&k, items.len(), &mut sel) => {}
             (KeyCode::Esc | KeyCode::Char('q'), _) => return,
             (KeyCode::Char('n'), _) => {
-                self.mode = Mode::Prompt(Prompt::NewVault, String::new());
+                self.ask(Prompt::NewVault, String::new());
                 return;
             }
             (KeyCode::Enter, Some(name)) => {
                 if self.vaults.contains_key(&name) {
                     self.open_groups(name, 0);
                 } else {
-                    self.mode = Mode::Prompt(Prompt::Unlock(name, true), String::new());
+                    self.ask(Prompt::Unlock(name, true), String::new());
                 }
                 return;
             }
@@ -1452,11 +1308,11 @@ impl App {
                 return;
             }
             (KeyCode::Char('n'), _) => {
-                self.mode = Mode::Prompt(Prompt::NewGroup(name), String::new());
+                self.ask(Prompt::NewGroup(name), String::new());
                 return;
             }
-            (KeyCode::Char('v'), Some(group)) => return self.open_secrets(name, group, 0),
-            (KeyCode::Enter | KeyCode::Char(' '), Some(group)) => {
+            (KeyCode::Enter | KeyCode::Char('v'), Some(group)) => return self.open_secrets(name, group, 0),
+            (KeyCode::Char('s' | ' '), Some(group)) => {
                 let chosen = Some((name.clone(), group.clone()));
                 self.pick = if self.pick == chosen { None } else { chosen };
                 let pick = self.pick.clone();
@@ -1513,11 +1369,11 @@ impl App {
                 return;
             }
             (KeyCode::Char('n'), _) => {
-                self.mode = Mode::Prompt(Prompt::SecretName(name, group), String::new());
+                self.ask(Prompt::NewSecret(name, group), String::new());
                 return;
             }
             (KeyCode::Enter, Some(key)) => {
-                self.mode = Mode::Prompt(Prompt::SecretValue(name, group, key), String::new());
+                self.ask(Prompt::SecretValue(name, group, key), String::new());
                 return;
             }
             (KeyCode::Char('v'), _) => shown = !shown,
@@ -1610,164 +1466,20 @@ impl App {
         if self.focus != Focus::Main || !matches!(self.mode, Mode::Normal | Mode::Leader) {
             cursor = None;
         }
-        if let Some(c) = self.draw_status(f.buffer_mut(), status) {
+        self.draw_status(f.buffer_mut(), status);
+        if let Some(c) = self.draw_overlay(f) {
             cursor = Some(c);
         }
-        self.list_hit = self.draw_overlay(f);
         // Janela aberta por cima: os títulos da tela inicial não podem vazar sobre ela.
-        if self.list_hit.is_some() || matches!(self.mode, Mode::Help) {
-            self.big.clear();
+        if !matches!(self.mode, Mode::Normal | Mode::Leader | Mode::Scroll) {
+            let p = self.panel_rect;
+            self.big.retain(|b| {
+                b.y + b.rows <= p.y || b.y >= p.y + p.height || b.x >= p.x + p.width || b.x + b.max <= p.x
+            });
         }
         self.cursor = cursor;
         if let Some(c) = cursor {
             f.set_cursor_position(c);
-        }
-    }
-
-    fn draw_overlay(&self, f: &mut Frame) -> Option<(Rect, usize)> {
-        let row = |text: String| (text, false);
-        match &self.mode {
-            Mode::Skills(items, sel) => {
-                let rows = items
-                    .iter()
-                    .map(|s| {
-                        let mark = match s.status {
-                            Status::On => "[x]",
-                            Status::Off => "[ ]",
-                            Status::Global => " ∞ ",
-                        };
-                        (format!("{mark} {}  {}", s.name, s.desc), s.status == Status::Global)
-                    })
-                    .collect();
-                let dir = skills::library_dir().map(|d| d.display().to_string()).unwrap_or_default();
-                draw_list(
-                    f,
-                    " biblioteca de skills ",
-                    " espaço liga/desliga no projeto · v ver · n nova · Esc fecha ",
-                    &format!("Nenhuma skill ainda.\nAperte n para criar a primeira em {dir}"),
-                    rows,
-                    *sel,
-                )
-            }
-            Mode::Plugins(items, sel) => draw_list(
-                f,
-                " plugins e extensões ",
-                " a adicionar · u atualizar · Enter abrir pasta · d apagar · Esc fecha ",
-                "Nenhum plugin ainda.\nAperte a e cole o endereço git (https ou ssh) do repositório.",
-                items.iter().map(|p| row(p.label())).collect(),
-                *sel,
-            ),
-            Mode::Agents(items, sel) => draw_list(
-                f,
-                " agentes ",
-                " Enter abre o Claude com o agente · v editar · n novo · Esc fecha ",
-                "Nenhum agente ainda.\nAperte n para criar um em .claude/agents deste projeto.",
-                items.iter().map(|a| (format!("{}  {}", a.name, a.desc), a.global)).collect(),
-                *sel,
-            ),
-            Mode::Routines(items, sel) => draw_list(
-                f,
-                " rotinas ",
-                " Enter roda agora · v editar · n nova · Esc fecha ",
-                "Nenhuma rotina ainda.\nAperte n para criar uma em .leve/rotinas deste projeto.",
-                items.iter().map(|r| row(format!("{}  {}", r.name, r.label()))).collect(),
-                *sel,
-            ),
-            Mode::Commands(items, sel) => draw_list(
-                f,
-                " comandos das extensões ",
-                " Enter roda · Esc fecha ",
-                "Nenhuma extensão com comandos.\nCtrl-A g adiciona extensões.",
-                items.iter().map(|c| row(format!("{}  ({})", c.title, c.ext))).collect(),
-                *sel,
-            ),
-            Mode::Workspaces(items, sel) => draw_list(
-                f,
-                " workspaces ",
-                " Enter abre · n outra pasta · Esc fecha ",
-                "Nenhum workspace usado ainda.\nAperte n e digite o caminho da pasta do projeto.",
-                items
-                    .iter()
-                    .map(|p| (p.display().to_string(), *p == self.root))
-                    .collect(),
-                *sel,
-            ),
-            Mode::Vaults(items, sel) => draw_list(
-                f,
-                " cofres de segredos ",
-                " Enter abre · n novo · t tranca · d apaga · Esc fecha ",
-                "Nenhum cofre ainda.\nAperte n para criar um. Os segredos ficam cifrados com a senha do cofre\nem ~/.config/leve/cofres; sem a senha não há como recuperar.",
-                items
-                    .iter()
-                    .map(|v| {
-                        let open = self.vaults.contains_key(v);
-                        (format!("{v}  {}", if open { "aberto" } else { "trancado" }), !open)
-                    })
-                    .collect(),
-                *sel,
-            ),
-            Mode::Store(items, sel) => draw_list(
-                f,
-                " loja de extensões ",
-                " Enter instala ou atualiza · u baixa o catálogo de novo · Esc fecha ",
-                "O catálogo está vazio.\nAperte u para baixar de novo.",
-                items
-                    .iter()
-                    .map(|i| {
-                        let mark = if i.installed { "[x]" } else { "[ ]" };
-                        match &i.refused {
-                            Some(why) => (format!("{mark} {}  RECUSADA: {why}", i.name), true),
-                            None => row(format!("{mark} {}  {}", i.name, i.desc)),
-                        }
-                    })
-                    .collect(),
-                *sel,
-            ),
-            Mode::Groups(name, items, sel) => {
-                let vault = self.vaults.get(name);
-                let rows = items
-                    .iter()
-                    .map(|g| {
-                        let used = self.pick.as_ref().is_some_and(|(v, p)| v == name && p == g);
-                        let n = vault.and_then(|v| v.groups.get(g)).map_or(0, |g| g.len());
-                        row(format!("{} {g}  {n} segredos", if used { "[x]" } else { "[ ]" }))
-                    })
-                    .collect();
-                draw_list(
-                    f,
-                    &format!(" cofre {name} · grupos "),
-                    " Enter usa nas sessões · v segredos · n novo · d apaga · Esc volta ",
-                    "Nenhum grupo ainda.\nAperte n para criar um (por exemplo: producao, testes).",
-                    rows,
-                    *sel,
-                )
-            }
-            Mode::Secrets(name, group, items, sel, shown) => {
-                let values = self.vaults.get(name).and_then(|v| v.groups.get(group));
-                let rows = items
-                    .iter()
-                    .map(|k| {
-                        let value = values.and_then(|g| g.get(k)).filter(|_| *shown);
-                        row(format!("{k} = {}", value.map_or("••••••••", String::as_str)))
-                    })
-                    .collect();
-                draw_list(
-                    f,
-                    &format!(" {name}/{group} · segredos "),
-                    " n novo · Enter troca o valor · v mostra/esconde · d apaga · Esc volta ",
-                    "Nenhum segredo ainda.\nAperte n: primeiro o nome da variável (ex.: API_KEY), depois o valor.",
-                    rows,
-                    *sel,
-                )
-            }
-            Mode::Help => {
-                let area = centered(f.area(), 76, 38);
-                f.render_widget(Clear, area);
-                let title = format!(" sobre · leve {} ", env!("CARGO_PKG_VERSION"));
-                f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(title)), area);
-                None
-            }
-            _ => None,
         }
     }
 
@@ -1869,38 +1581,32 @@ impl App {
         }
     }
 
-    fn draw_status(&self, buf: &mut Buffer, area: Rect) -> Option<(u16, u16)> {
+    fn draw_status(&self, buf: &mut Buffer, area: Rect) {
         let st = Style::default().add_modifier(Modifier::REVERSED);
         buf.set_style(area, st);
-        let mut cursor = None;
         let left = match &self.mode {
-            Mode::Prompt(kind, b) => {
-                let label: String = match kind {
-                    Prompt::Rename => "nome da sessão".into(),
-                    Prompt::Find => "buscar".into(),
-                    Prompt::NewSkill => "nome da skill nova".into(),
-                    Prompt::AddPlugin => "endereço git do plugin ou extensão".into(),
-                    Prompt::NewAgent => "nome do agente novo".into(),
-                    Prompt::NewRoutine => "nome da rotina nova".into(),
-                    Prompt::OpenPath => "pasta do projeto".into(),
-                    Prompt::NewFile => "novo arquivo (termine com / para criar pasta)".into(),
-                    Prompt::RenameFile => "novo nome".into(),
-                    Prompt::Unlock(v, _) => format!("senha do cofre {v}"),
-                    Prompt::NewVault => "nome do cofre novo".into(),
-                    Prompt::NewVaultPass(v) => {
-                        format!("senha do cofre {v} (mínimo {} caracteres)", vault::MIN_PASSWORD)
-                    }
-                    Prompt::NewVaultPass2(v, _) => format!("repita a senha do cofre {v}"),
-                    Prompt::NewGroup(v) => format!("nome do grupo novo no cofre {v}"),
-                    Prompt::SecretName(_, g) => format!("nome da variável no grupo {g} (ex.: API_KEY)"),
-                    Prompt::SecretValue(_, _, k) => format!("valor de {k}"),
-                };
-                let typed = if kind.masked() { "•".repeat(b.chars().count()) } else { b.clone() };
-                let text = format!(" {label}: {typed}");
-                cursor = Some((area.x + text.chars().count() as u16, area.y));
-                text
-            }
+            Mode::Form(_) => " Tab muda de campo · Enter confirma · Esc cancela".into(),
             Mode::Leader => LEADER_HINT.into(),
+            Mode::Help => " clique ou qualquer tecla fecha".into(),
+            Mode::Normal | Mode::Scroll => self.status_text(),
+            _ if !self.msg.is_empty() => format!(" {}", self.msg),
+            _ => " ↑↓ escolhe · clique num botão, ou use a tecla que aparece ao lado dele".into(),
+        };
+        buf.set_stringn(area.x, area.y, &left, area.width as usize, st);
+        let version = env!("CARGO_PKG_VERSION");
+        let right = match ram_mb() {
+            Some(mb) => format!("leve {version} · RAM {mb} MB · {} ", self.root.display()),
+            None => format!("leve {version} · {} ", self.root.display()),
+        };
+        let (lw, rw) = (left.chars().count(), right.chars().count());
+        if lw + rw + 2 <= area.width as usize {
+            buf.set_string(area.x + area.width - rw as u16, area.y, right, st);
+        }
+    }
+
+    /// Texto do rodapé quando não há janela aberta por cima.
+    fn status_text(&self) -> String {
+        match &self.mode {
             Mode::Scroll => " ROLAGEM  setas · PgUp/PgDn · g topo · outra tecla volta".into(),
             _ if !self.msg.is_empty() => format!(" {}", self.msg),
             _ if self.focus != Focus::Main => {
@@ -1933,18 +1639,7 @@ impl App {
                 }
                 _ => " Ctrl-A ? ajuda".into(),
             },
-        };
-        buf.set_stringn(area.x, area.y, &left, area.width as usize, st);
-        let version = env!("CARGO_PKG_VERSION");
-        let right = match ram_mb() {
-            Some(mb) => format!("leve {version} · RAM {mb} MB · {} ", self.root.display()),
-            None => format!("leve {version} · {} ", self.root.display()),
-        };
-        let (lw, rw) = (left.chars().count(), right.chars().count());
-        if lw + rw + 2 <= area.width as usize {
-            buf.set_string(area.x + area.width - rw as u16, area.y, right, st);
         }
-        cursor
     }
 }
 
@@ -1958,44 +1653,6 @@ fn ram_mb() -> Option<u64> {
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(area.width), h.min(area.height));
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
-}
-
-/// Lista em janela sobre a tela; cada linha vem com o texto e se deve ficar apagada.
-/// Devolve a área das linhas e a primeira linha visível, para o clique do mouse.
-fn draw_list(
-    f: &mut Frame,
-    title: &str,
-    footer: &str,
-    empty: &str,
-    rows: Vec<(String, bool)>,
-    sel: usize,
-) -> Option<(Rect, usize)> {
-    let full = f.area();
-    let area = centered(full, full.width.saturating_sub(8).max(20), full.height.saturating_sub(4).max(6));
-    f.render_widget(Clear, area);
-    let block = Block::bordered().title(title).title_bottom(footer);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    if rows.is_empty() {
-        f.render_widget(Paragraph::new(empty), inner);
-        return Some((inner, 0));
-    }
-    let h = inner.height as usize;
-    let top = (sel + 1).saturating_sub(h);
-    let buf = f.buffer_mut();
-    for (row, (text, dim)) in rows.iter().enumerate().skip(top).take(h) {
-        let mut st = Style::default();
-        if *dim {
-            st = st.add_modifier(Modifier::DIM);
-        }
-        if row == sel {
-            st = st.add_modifier(Modifier::REVERSED);
-        }
-        let y = inner.y + (row - top) as u16;
-        buf.set_style(Rect::new(inner.x, y, inner.width, 1), st);
-        buf.set_stringn(inner.x, y, text, inner.width as usize, st);
-    }
-    Some((inner, top))
 }
 
 fn render_term(screen: &vt100::Screen, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
@@ -2082,6 +1739,11 @@ Sem opção: dentro de um terminal, usa o terminal; aberto pelo ícone, abre a j
 fn main() {
     let mut folder = None;
     let mut window = !std::io::stdout().is_terminal();
+    // `leve mcp` é o servidor MCP que as abas do Claude iniciam; não abre o editor.
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("mcp") {
+        return mcp::serve();
+    }
     for a in std::env::args().skip(1) {
         match a.as_str() {
             "-h" | "--help" => {
@@ -2105,6 +1767,8 @@ fn main() {
         }
     };
     let (tx, rx) = mpsc::channel();
+    #[cfg(unix)]
+    mcp::listen(tx.clone());
     let mut app = App::new(root, tx.clone(), sessions::start(tx.clone()));
     if window {
         #[cfg(feature = "janela")]

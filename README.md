@@ -20,7 +20,8 @@ Um binário único de cerca de 5 MB, com janela própria, que junta árvore de p
 - **Janela própria**, escrita em Rust, com a fonte embutida: não depende de nenhum terminal instalado. Dentro de um terminal (ou por SSH), o mesmo `leve` roda ali mesmo.
 - **Tela inicial** com as conversas recentes do Claude Code, de qualquer projeto, cada uma com um resumo que o próprio leve pede ao Claude e mantém em dia. Um clique continua a conversa.
 - **Cofre de segredos:** senhas e chaves guardadas cifradas no seu computador, em grupos. O grupo escolhido entra como variáveis de ambiente nos terminais e no Claude, no lugar de um arquivo `.env`.
-- **Mouse:** clique em aba, arquivo, pasta, lista e no texto; a roda rola; × fecha a aba e + abre um terminal.
+- **Mouse:** clique em aba, arquivo, pasta, lista e no texto; a roda rola; × fecha a aba e + abre um terminal. Todo painel tem botões e todo pedido de texto é um formulário com campos clicáveis.
+- **MCP interno:** o Claude das abas opera o próprio leve por ferramentas: abre painéis e arquivos, grava segredos no cofre e instala extensões.
 - **Árvore de pastas** na lateral: abrir, criar, renomear e apagar arquivos.
 - **Abas de arquivo** com edição, salvar, busca e cores para as linguagens mais usadas.
 - **Markdown formatado** para leitura e **imagens** (PNG, JPEG, GIF, WebP, BMP) direto no terminal.
@@ -131,20 +132,17 @@ Conversas disparadas por programa (`claude -p`, como as rotinas agendadas) não 
 
 Um cofre guarda senhas, chaves de API e outros segredos em um arquivo cifrado, em `~/.config/leve/cofres/<nome>.cofre`. Dentro dele os segredos ficam em **grupos** (por exemplo `producao` e `testes`), e cada segredo é uma variável: `API_KEY`, `DATABASE_URL`.
 
-Ctrl-A `l` abre a lista de cofres:
+Ctrl-A `l` abre os cofres. São três painéis, um dentro do outro, e o título mostra onde você está (`Cofres › nome › grupo`). Cada painel tem os botões do que dá para fazer ali; a tecla de cada botão aparece ao lado dele.
 
-| Onde | Tecla | Faz |
-|---|---|---|
-| cofres | `n` | cria um cofre (nome e senha, pedida duas vezes) |
-| cofres | Enter | abre o cofre (pede a senha) e mostra os grupos |
-| cofres | `t` | tranca o cofre de novo |
-| grupos | `n` | cria um grupo |
-| grupos | Enter | usa o grupo nas sessões (Enter de novo desliga) |
-| grupos | `v` | mostra os segredos do grupo |
-| segredos | `n` | segredo novo: primeiro o nome, depois o valor |
-| segredos | Enter | troca o valor |
-| segredos | `v` | mostra ou esconde os valores |
-| qualquer lista | `d` duas vezes | apaga o item |
+| Painel | Botões |
+|---|---|
+| Cofres | Abrir (pede a senha) · Novo cofre · Trancar · Apagar |
+| Grupos do cofre | Ver os segredos · Usar nas abas · Novo grupo · Apagar · Voltar |
+| Segredos do grupo | Novo segredo · Trocar o valor · Mostrar ou esconder os valores · Apagar · Voltar |
+
+Criar um cofre, um grupo ou um segredo abre um formulário: Tab ou um clique muda de campo, Enter ou o botão Confirmar grava, e um erro aparece no próprio formulário, sem perder o que foi digitado. Campos de senha e de valor ficam escondidos, com um botão para mostrar. Apagar pede o botão (ou `d`) duas vezes.
+
+"Usar nas abas" marca o grupo com ●: é ele que entra como variáveis de ambiente.
 
 O grupo em uso aparece no botão "segredos" da tela inicial. As abas de terminal e do Claude abertas depois disso, inclusive as conversas retomadas pela tela inicial, nascem com os segredos do grupo como variáveis de ambiente. Uma aba que já estava rodando só recebe os segredos quando reiniciar. A escolha fica guardada por workspace e por aba, só com os nomes do cofre e do grupo; os valores nunca saem do cofre para o estado salvo.
 
@@ -153,6 +151,25 @@ O cofre fica aberto até fechar o leve. Ao reabrir, a aba que usa segredos esper
 A senha do cofre não é gravada em lugar nenhum. Dela sai a chave (Argon2id) que cifra o conteúdo (AES-256-GCM). **Senha esquecida não tem recuperação.**
 
 Cuidados: um segredo entregue como variável de ambiente pode ser lido por qualquer programa daquela aba, inclusive pelo Claude. E o texto dos terminais é guardado para a próxima sessão: se você mandar imprimir um segredo (`echo $API_KEY`), ele fica no estado salvo.
+
+## MCP interno
+
+Cada aba do Claude Code aberta pelo leve sobe com um servidor MCP do próprio leve (`leve mcp`), então você pode pedir ao Claude coisas como "guarde esta chave no cofre, no grupo testes" ou "instale a extensão de links". O Claude Code pede a sua permissão antes de usar cada ferramenta, como faz com qualquer MCP.
+
+| Ferramenta | O que faz |
+|---|---|
+| `leve_estado` | mostra projeto, abas, cofres, grupos, nomes dos segredos, extensões instaladas e as da loja |
+| `leve_abrir_painel` | abre um painel na tela (início, cofres, loja, plugins, skills, agentes, rotinas, comandos, workspaces) |
+| `leve_abrir_arquivo` | abre um arquivo do projeto numa aba |
+| `cofre_pedir_senha` | abre na tela o formulário de senha de um cofre trancado, para você digitar |
+| `cofre_criar_grupo` | cria um grupo num cofre aberto |
+| `cofre_definir_segredo` | grava um segredo; só troca um que já existe se for pedido |
+| `cofre_usar_grupo` | escolhe o grupo que as abas novas recebem |
+| `loja_instalar` | instala uma extensão da loja, ou um repositório do GitHub |
+
+O que o agente não faz por essas ferramentas: ler o valor de um segredo, digitar a senha de um cofre, apagar cofre, grupo, segredo ou extensão. Um agente só alcança os segredos como qualquer programa da aba: pelas variáveis de ambiente do grupo em uso.
+
+O servidor fala com o leve aberto por um soquete local que só o seu usuário acessa. Fora de uma aba do leve, `leve mcp` responde que o leve não está aberto. Só existe em Linux e macOS.
 
 ## Memória das sessões
 
@@ -234,7 +251,9 @@ Um plugin ou extensão é código de terceiros rodando nos seus terminais e no C
 
 Ctrl-A `j` (ou o botão "loja" da tela inicial) abre a loja: as extensões que ficam na pasta [`loja/`](loja) deste repositório. Na primeira vez o leve baixa o catálogo com o git, numa aba à vista; depois é só abrir a loja de novo.
 
-Enter instala a extensão selecionada, ou troca pela versão do catálogo se ela já veio da loja. `u` baixa o catálogo de novo. Para remover, use o painel de plugins (Ctrl-A `g`, depois `d` duas vezes).
+O botão "Instalar ou atualizar" (Enter) instala a extensão selecionada, ou troca pela versão do catálogo se ela já veio da loja. "Atualizar o catálogo" (`u`) baixa a lista de novo. "Instalados" (`i`) leva ao painel de plugins, onde se remove (`d` duas vezes).
+
+"Instalar do GitHub" (`g`) abre um formulário: cole o endereço de qualquer repositório do GitHub (a página, `github.com/dono/repo` ou só `dono/repo`) e ele é clonado numa aba, à vista, e entra no ambiente como qualquer plugin.
 
 | Extensão | O que faz |
 |---|---|
@@ -276,6 +295,8 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/home.rs` | tela inicial |
 | `src/sessions.rs` | conversas recentes do Claude e os resumos |
 | `src/vault.rs` | cofres de segredos |
+| `src/panel.rs` | painéis de lista com botões e formulários |
+| `src/mcp.rs` | MCP interno, para o Claude das abas operar o leve |
 
 ## Licença
 
