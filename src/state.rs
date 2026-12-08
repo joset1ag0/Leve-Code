@@ -14,6 +14,10 @@ pub enum TabState {
         cwd: PathBuf,
         claude_id: Option<String>,
         history: Vec<String>,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        cmds: Vec<String>,
     },
     File {
         path: PathBuf,

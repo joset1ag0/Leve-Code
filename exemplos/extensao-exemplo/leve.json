@@ -1,0 +1,20 @@
+{
+  "contract": 1,
+  "name": "exemplo",
+  "description": "Extensão de exemplo: um comando, uma linguagem e uma skill",
+  "commands": [
+    {
+      "title": "Contar linhas do arquivo aberto",
+      "run": "sh \"$LEVE_EXT_DIR/contar.sh\""
+    }
+  ],
+  "langs": [
+    {
+      "ext": ["proto"],
+      "line": ["//"],
+      "block": ["/*", "*/"],
+      "strings": "\"",
+      "keywords": "syntax package import option message enum service rpc returns repeated optional required oneof map reserved stream bool string bytes int32 int64 uint32 uint64 float double true false"
+    }
+  ]
+}

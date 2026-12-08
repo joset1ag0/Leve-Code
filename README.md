@@ -1,10 +1,10 @@
-<p align="center"><img src="assets/leve.svg" width="128" alt="Seriema correndo, mascote do leve"></p>
+<p align="center"><img src="assets/leve.png" width="128" alt="Seriema correndo, mascote do leve"></p>
 
 # leve
 
 Editor de terminal leve, com Claude Code embutido. O mascote é a seriema, a ave corredora do cerrado.
 
-Um binário único de cerca de 1 MB que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
+Um binário único de menos de 2 MB que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
 
 ```
  1:README.md  2:build  3:claude 1
@@ -18,12 +18,14 @@ Um binário único de cerca de 1 MB que junta árvore de pastas, abas de arquivo
 ## O que faz
 
 - **Árvore de pastas** na lateral, com navegação por teclado.
-- **Abas de arquivo** com edição, salvar e busca.
+- **Abas de arquivo** com edição, salvar, busca e cores para as linguagens mais usadas.
+- **Markdown formatado** para leitura e **imagens** (PNG, JPEG, GIF, WebP, BMP) direto no terminal.
 - **Vários terminais**, cada um numa aba, com nome que você escolhe.
-- **Memória:** ao abrir de novo na mesma pasta voltam as abas, os nomes, a pasta em que cada terminal estava e o texto que havia nele. Funciona mesmo depois de desligar o computador, porque o estado é salvo sozinho a cada 5 segundos.
+- **Memória:** ao abrir de novo na mesma pasta voltam as abas, os nomes, a pasta, o texto e os últimos comandos de cada terminal. Funciona mesmo depois de desligar o computador, porque o estado é salvo sozinho a cada 5 segundos.
 - **Claude Code:** uma tecla abre o Claude numa aba. Cada aba guarda a conversa e a retoma na próxima vez. Da árvore, uma tecla manda o arquivo selecionado para o Claude como `@caminho`.
+- **Agentes e rotinas:** crie agentes do Claude Code e rotinas (pedidos ou comandos que rodam quando você manda ou de tempos em tempos).
 - **Biblioteca de skills:** um painel lista suas skills e liga ou desliga cada uma no projeto atual.
-- **Plugins do git:** cole o endereço de um repositório e ele é clonado e ligado ao ambiente.
+- **Plugins e extensões:** cole o endereço de um repositório git e ele é clonado e ligado ao ambiente. Extensões seguem um [contrato](EXTENSOES.md) e não passam de 1 MB.
 
 ## Instalar
 
@@ -73,7 +75,13 @@ leve ~/projeto  # abre em outra pasta
 | `e` | alternar entre a árvore e a aba |
 | `b` | mostrar ou esconder a árvore |
 | `s` | biblioteca de skills |
-| `g` | plugins do git |
+| `g` | plugins e extensões |
+| `a` | agentes |
+| `o` | rotinas |
+| `k` | comandos das extensões |
+| `v` | Markdown: alternar entre ler e editar |
+| `.` | rodar de novo o último comando do terminal |
+| `m` | memória: o Claude resume onde você parou |
 | `[` | rolar o terminal |
 | `?` | ajuda |
 | `q` | sair (tudo fica salvo) |
@@ -91,7 +99,45 @@ O estado de cada pasta fica em `~/.local/state/leve/<pasta>.json` (ou em `$XDG_S
 
 Os processos não sobrevivem a desligar o computador. O que volta é o terminal na mesma pasta, com o mesmo nome e o texto anterior acima de uma linha "sessão restaurada". O terminal só é iniciado de novo quando você abre a aba dele.
 
+Cada terminal guarda os últimos 50 comandos digitados. Ao voltar, ele mostra os mais recentes, e Ctrl-A `.` roda o último de novo. O comando é lido da tela, não das teclas, então senha digitada sem eco nunca é guardada.
+
+Ctrl-A `m` abre o Claude com os comandos e o fim da saída de cada terminal e pede um resumo de onde você parou.
+
 Cada aba do Claude Code nasce com `claude --session-id <id>` e volta com `claude --resume <id>`.
+
+## Arquivos, Markdown e imagens
+
+Arquivos de código abrem com cores para comentário, texto, número e palavra-chave. Já vêm regras para Rust, Python, JavaScript/TypeScript, Go, C/C++, Java, Kotlin, C#, Swift, shell, Ruby, PHP, Lua, JSON, YAML, TOML, HTML, CSS e SQL. Para ensinar outra linguagem, ponha um arquivo em `~/.config/leve/langs/` no formato descrito em [EXTENSOES.md](EXTENSOES.md#linguagens).
+
+Arquivo `.md` abre formatado para leitura; Ctrl-A `v` alterna para o texto e de volta.
+
+Imagens são desenhadas com meios-blocos coloridos, então precisam de um terminal com cores de 24 bits. O detalhe é limitado pelo tamanho da janela.
+
+## Agentes
+
+Um agente é um arquivo em `.claude/agents/<nome>.md`, no formato do Claude Code. O painel (Ctrl-A `a`) lista os do projeto e os de `~/.claude/agents`. `n` cria um novo e abre para editar; Enter abre uma aba do Claude com aquele agente (`claude --agent <nome>`).
+
+## Rotinas
+
+Uma rotina é um arquivo em `.leve/rotinas/<nome>.md`: um pedido para o Claude, ou um comando, que roda quando você manda ou de tempos em tempos.
+
+```
+---
+every: 30m
+agent: revisor
+---
+Olhe os PRs abertos e me diga quais estão prontos para merge.
+```
+
+| Cabeçalho | O que faz |
+|---|---|
+| `every` | repete nesse intervalo enquanto o leve estiver aberto: `30s`, `5m`, `2h`, `1d` |
+| `agent` | roda o pedido com esse agente |
+| `command` | roda um comando de shell em vez de pedir ao Claude |
+
+O painel (Ctrl-A `o`) lista as rotinas; Enter roda agora, `n` cria uma. Cada rotina tem a própria aba, e uma execução agendada não começa enquanto a anterior ainda está rodando.
+
+Rotina agendada roda o Claude sem conversa (`claude -p`): ele responde e termina, e só usa as ferramentas que as permissões do projeto já liberam. Rodada à mão, abre a conversa normal.
 
 ## Skills
 
@@ -105,7 +151,7 @@ O painel (Ctrl-A `s`) lista as skills de três lugares:
 
 Espaço liga ou desliga a skill no projeto atual, criando ou removendo um link em `<projeto>/.claude/skills/<nome>`. Skills que já estão em `~/.claude/skills` aparecem marcadas com ∞, porque valem em todo projeto.
 
-## Plugins
+## Plugins e extensões
 
 Um plugin é um repositório git. No painel (Ctrl-A `g`), `a` pede o endereço (https ou ssh) e o clone roda numa aba de terminal, à vista, para que senha e erro apareçam.
 
@@ -119,12 +165,16 @@ O repositório fica em `~/.config/leve/plugins/<nome>` e entra no ambiente confo
 
 No painel, `u` atualiza com `git pull`, Enter abre um terminal na pasta do plugin e `d` duas vezes apaga.
 
-Um plugin é código de terceiros rodando nos seus terminais e no Claude. Adicione só repositório em que você confia.
+Uma **extensão** é um plugin com um arquivo `leve.json` na raiz. Além do que a tabela acima mostra, ela declara comandos (Ctrl-A `k`) e linguagens para o editor colorir. A regra: uma extensão não passa de 1 MB; a que passa, ou que tem o `leve.json` errado, é recusada inteira. O contrato está em [EXTENSOES.md](EXTENSOES.md) e há uma extensão de exemplo em [`exemplos/extensao-exemplo`](exemplos/extensao-exemplo).
+
+Um plugin ou extensão é código de terceiros rodando nos seus terminais e no Claude. Adicione só repositório em que você confia.
 
 ## Limites
 
-- Não tem desfazer, realce de sintaxe nem mouse.
-- Arquivos acima de 5 MB e arquivos binários não abrem; arquivo que não é UTF-8 abre somente para leitura.
+- Não tem desfazer nem mouse.
+- As cores vêm de regras simples (comentário, texto, número, palavra-chave); não é uma análise completa da linguagem.
+- Arquivos de texto acima de 5 MB e binários que não são imagem não abrem; arquivo que não é UTF-8 abre somente para leitura.
+- Rotinas agendadas só rodam com o leve aberto.
 - Só foi testado em Linux x86_64. As bibliotecas usadas existem para macOS e Windows, mas ninguém rodou lá ainda.
 - Ligar skill por link não funciona no Windows.
 - A pasta em que o terminal estava só é lembrada no Linux; em outros sistemas ele volta na pasta em que foi aberto.
@@ -139,8 +189,12 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/term.rs` | terminais, teclado e histórico |
 | `src/editor.rs` | abas de arquivo |
 | `src/tree.rs` | árvore de pastas |
+| `src/syntax.rs` | cores das linguagens |
+| `src/md.rs` | Markdown formatado |
+| `src/img.rs` | imagens |
+| `src/auto.rs` | agentes e rotinas |
 | `src/skills.rs` | biblioteca de skills |
-| `src/plugins.rs` | plugins do git |
+| `src/plugins.rs` | plugins e extensões |
 | `src/state.rs` | estado salvo em disco |
 
 ## Licença

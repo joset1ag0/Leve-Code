@@ -29,7 +29,7 @@ fi
 if [ "$os" = Linux ]; then
     data="${XDG_DATA_HOME:-$HOME/.local/share}"
     mkdir -p "$data/icons" "$data/applications"
-    if curl -fsSL "$RAW/assets/leve.svg" -o "$data/icons/leve.svg"; then
+    if curl -fsSL "$RAW/assets/leve.png" -o "$data/icons/leve.png"; then
         entry="$data/applications/leve.desktop"
         cat > "$entry" <<DESKTOP
 [Desktop Entry]
@@ -38,7 +38,7 @@ Name=leve
 Comment=Editor de terminal leve com Claude Code
 Exec=$BIN/leve
 Path=$HOME
-Icon=$data/icons/leve.svg
+Icon=$data/icons/leve.png
 Terminal=true
 Categories=Development;
 DESKTOP

@@ -32,6 +32,15 @@ pub struct Term {
     pub alive: bool,
     /// Comando avulso da primeira execução (ex.: git clone); depois vira shell.
     pub run: Option<Vec<String>>,
+    /// Variáveis extras do comando avulso.
+    pub env: Vec<(String, String)>,
+    /// Agente do Claude Code desta aba.
+    pub agent: Option<String>,
+    /// Últimos comandos digitados: a memória de trabalho do terminal.
+    pub cmds: Vec<String>,
+    input_start: Option<(u16, u16)>,
+    /// Enter já foi apertado: guardar o comando quando a quebra de linha voltar.
+    capture: Option<(u16, u16)>,
     started: bool,
     pending: Vec<String>,
     master: Option<Box<dyn MasterPty + Send>>,
@@ -71,6 +80,11 @@ impl Term {
             parser: vt100::Parser::new(nz(24), nz(80), SCROLLBACK),
             alive: false,
             run: None,
+            env: Vec::new(),
+            agent: None,
+            cmds: Vec::new(),
+            input_start: None,
+            capture: None,
             started: false,
             pending: history,
             master: None,
@@ -99,6 +113,14 @@ impl Term {
                     self.parser.process(b"\r\n");
                 }
                 self.parser.process("\x1b[2m── sessão restaurada ──\x1b[0m\r\n".as_bytes());
+            }
+            if let Some(last) = self.cmds.last() {
+                let from = self.cmds.len().saturating_sub(5);
+                let note = format!(
+                    "\x1b[2múltimos comandos: {}\r\nCtrl-A . roda de novo: {last}\x1b[0m\r\n",
+                    self.cmds[from..].join(" · ")
+                );
+                self.parser.process(note.as_bytes());
             }
             self.spawn(tx);
         }
@@ -131,6 +153,10 @@ impl Term {
                 let mut c = CommandBuilder::new("claude");
                 c.arg(if claude_session_exists(&id) { "--resume" } else { "--session-id" });
                 c.arg(id);
+                if let Some(a) = &self.agent {
+                    c.arg("--agent");
+                    c.arg(a);
+                }
                 for d in crate::plugins::claude_dirs() {
                     c.arg("--plugin-dir");
                     c.arg(d);
@@ -149,6 +175,9 @@ impl Term {
             cmd.cwd(&self.cwd);
         }
         cmd.env("TERM", "xterm-256color");
+        for (k, v) in self.env.drain(..) {
+            cmd.env(k, v);
+        }
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -189,6 +218,57 @@ impl Term {
         if let Some(w) = &mut self.writer {
             let _ = w.write_all(bytes);
             let _ = w.flush();
+        }
+    }
+
+    /// Acompanha o que é digitado para guardar o comando ao apertar Enter.
+    /// O texto vem da tela, não das teclas: senha digitada sem eco nunca entra.
+    pub fn note_input(&mut self, enter: bool, cancel: bool) {
+        let s = self.parser.screen();
+        if self.kind != Kind::Shell || s.alternate_screen() || cancel {
+            self.input_start = None;
+            return;
+        }
+        if enter {
+            self.capture = self.input_start.take();
+        } else {
+            self.input_start.get_or_insert(s.cursor_position());
+        }
+    }
+
+    /// Saída do processo. Com um Enter pendente, o comando é lido da tela no
+    /// instante em que a quebra de linha chega, depois do eco do que foi digitado.
+    pub fn feed(&mut self, data: &[u8]) {
+        let cut = self.capture.and_then(|_| data.iter().position(|&b| b == b'\n'));
+        match (self.capture, cut) {
+            (Some(start), Some(i)) => {
+                self.parser.process(&data[..i]);
+                self.capture = None;
+                self.remember(start);
+                self.parser.process(&data[i..]);
+            }
+            _ => self.parser.process(data),
+        }
+    }
+
+    fn remember(&mut self, (r0, c0): (u16, u16)) {
+        let s = self.parser.screen();
+        let pos = s.cursor_position();
+        let cols = s.size().1.get();
+        let mut text = String::new();
+        for (i, row) in s.rows(0, cols).enumerate() {
+            let i = i as u16;
+            if i == r0 {
+                text.extend(row.chars().skip(c0 as usize));
+            } else if i > r0 && i <= pos.0 {
+                text.push_str(&row);
+            }
+        }
+        let text = text.trim();
+        if !text.is_empty() && self.cmds.last().map(String::as_str) != Some(text) {
+            self.cmds.push(text.to_owned());
+            let extra = self.cmds.len().saturating_sub(50);
+            self.cmds.drain(..extra);
         }
     }
 

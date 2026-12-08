@@ -3,8 +3,11 @@ use std::path::PathBuf;
 use ratatui::buffer::Buffer;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::widgets::{Paragraph, Widget, Wrap};
 use unicode_width::UnicodeWidthChar;
+
+use crate::syntax::{self, Lang};
 
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
 const TAB: usize = 4;
@@ -18,7 +21,13 @@ pub struct Doc {
     pub left: usize,
     pub dirty: bool,
     pub readonly: bool,
+    /// Markdown formatado para leitura, em vez do texto cru.
+    pub preview: bool,
+    ptop: usize,
     trailing_nl: bool,
+    lang: Option<Lang>,
+    /// Estado "dentro de comentário de bloco" no começo de cada linha já calculada.
+    block: Vec<bool>,
 }
 
 fn cw(c: char) -> usize {
@@ -30,7 +39,7 @@ fn cw(c: char) -> usize {
 }
 
 impl Doc {
-    pub fn open(path: PathBuf) -> Result<Doc, String> {
+    pub fn open(path: PathBuf, langs: &[Lang]) -> Result<Doc, String> {
         let meta = std::fs::metadata(&path).map_err(|e| e.to_string())?;
         if meta.len() > MAX_BYTES {
             return Err("arquivo maior que 5 MB".into());
@@ -51,7 +60,26 @@ impl Doc {
         if lines.is_empty() {
             lines.push(String::new());
         }
-        Ok(Doc { path, lines, cx: 0, cy: 0, top: 0, left: 0, dirty: false, readonly, trailing_nl })
+        let lang = syntax::for_path(langs, &path);
+        Ok(Doc {
+            path,
+            lines,
+            cx: 0,
+            cy: 0,
+            top: 0,
+            left: 0,
+            dirty: false,
+            readonly,
+            preview: false,
+            ptop: 0,
+            trailing_nl,
+            lang,
+            block: vec![false],
+        })
+    }
+
+    pub fn is_markdown(&self) -> bool {
+        self.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("md"))
     }
 
     pub fn save(&mut self) -> Result<(), String> {
@@ -80,10 +108,16 @@ impl Doc {
         l.char_indices().nth(cx).map_or(l.len(), |(i, _)| i)
     }
 
+    /// As cores calculadas depois desta linha deixam de valer.
+    fn touch(&mut self) {
+        self.block.truncate(self.cy.saturating_sub(1).max(1));
+    }
+
     pub fn insert_str(&mut self, s: &str) {
-        if self.readonly {
+        if self.readonly || self.preview {
             return;
         }
+        self.touch();
         for c in s.chars() {
             match c {
                 '\r' => {}
@@ -134,6 +168,19 @@ impl Doc {
     }
 
     pub fn key(&mut self, k: &KeyEvent, page: usize) {
+        if self.preview {
+            let max = self.lines.len().saturating_sub(1);
+            self.ptop = match k.code {
+                KeyCode::Up | KeyCode::Char('k') => self.ptop.saturating_sub(1),
+                KeyCode::Down | KeyCode::Char('j') => (self.ptop + 1).min(max),
+                KeyCode::PageUp => self.ptop.saturating_sub(page),
+                KeyCode::PageDown | KeyCode::Char(' ') => (self.ptop + page).min(max),
+                KeyCode::Home => 0,
+                KeyCode::End => max,
+                _ => self.ptop,
+            };
+            return;
+        }
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let last = self.lines.len() - 1;
         match k.code {
@@ -164,8 +211,14 @@ impl Doc {
             _ if self.readonly => {}
             KeyCode::Enter => self.insert_str("\n"),
             KeyCode::Tab => self.insert_str("\t"),
-            KeyCode::Backspace => self.backspace(),
-            KeyCode::Delete => self.delete(),
+            KeyCode::Backspace => {
+                self.touch();
+                self.backspace();
+            }
+            KeyCode::Delete => {
+                self.touch();
+                self.delete();
+            }
             KeyCode::Char(c) if !ctrl && !k.modifiers.contains(KeyModifiers::ALT) => {
                 self.insert_str(c.encode_utf8(&mut [0; 4]));
             }
@@ -190,6 +243,7 @@ impl Doc {
                 }
                 self.cy = y;
                 self.cx = line[..from + pos].chars().count();
+                self.preview = false;
                 return true;
             }
         }
@@ -198,6 +252,13 @@ impl Doc {
 
     /// Desenha e devolve a posição do cursor na tela.
     pub fn draw(&mut self, area: Rect, buf: &mut Buffer) -> Option<(u16, u16)> {
+        if self.preview {
+            Paragraph::new(crate::md::render(&self.lines))
+                .wrap(Wrap { trim: false })
+                .scroll((self.ptop.min(u16::MAX as usize) as u16, 0))
+                .render(area, buf);
+            return None;
+        }
         let gutter = self.lines.len().to_string().len() + 1;
         if area.height == 0 || (area.width as usize) <= gutter + 1 {
             return None;
@@ -215,24 +276,45 @@ impl Doc {
             self.left += 1;
         }
         let dim = Style::default().add_modifier(Modifier::DIM);
+        let mut kinds: Vec<u8> = Vec::new();
+        // Estado de comentário de bloco das linhas acima da tela, calculado uma vez.
+        if let Some(lang) = &self.lang {
+            while self.block.len() <= self.top {
+                let y = self.block.len() - 1;
+                let chars: Vec<char> = self.lines[y].chars().collect();
+                let next = syntax::line(lang, &chars, self.block[y], &mut kinds);
+                self.block.push(next);
+            }
+        }
+        let mut in_block = self.block.get(self.top).copied().unwrap_or(false);
         for row in 0..h {
             let y = self.top + row;
             let Some(text) = self.lines.get(y) else { break };
             let sy = area.y + row as u16;
             buf.set_string(area.x, sy, format!("{:>1$} ", y + 1, gutter - 1), dim);
-            let shown: String = text
-                .chars()
-                .skip(self.left)
-                .flat_map(|c| {
-                    let (ch, n) = match c {
-                        '\t' => (' ', TAB),
-                        c if c.is_control() => (' ', 0),
-                        c => (c, 1),
+            let chars: Vec<char> = text.chars().collect();
+            match &self.lang {
+                Some(lang) => in_block = syntax::line(lang, &chars, in_block, &mut kinds),
+                None => kinds.clear(),
+            }
+            let mut x = 0;
+            for (i, &c) in chars.iter().enumerate().skip(self.left) {
+                let cwid = cw(c);
+                if x + cwid > w {
+                    break;
+                }
+                if c != '\t' && !c.is_control() {
+                    let st = match kinds.get(i).copied().unwrap_or(syntax::NORMAL) {
+                        syntax::COMMENT => Style::default().fg(Color::DarkGray),
+                        syntax::STR => Style::default().fg(Color::Green),
+                        syntax::NUM => Style::default().fg(Color::Magenta),
+                        syntax::KW => Style::default().fg(Color::Cyan),
+                        _ => Style::default(),
                     };
-                    std::iter::repeat(ch).take(n)
-                })
-                .collect();
-            buf.set_stringn(area.x + gutter as u16, sy, shown, w, Style::default());
+                    buf[(area.x + (gutter + x) as u16, sy)].set_char(c).set_style(st);
+                }
+                x += cwid;
+            }
         }
         let col: usize = line[self.left..self.cx].iter().map(|&c| cw(c)).sum();
         Some((area.x + (gutter + col) as u16, area.y + (self.cy - self.top) as u16))

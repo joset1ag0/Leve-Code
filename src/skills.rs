@@ -40,14 +40,8 @@ fn candidates() -> Vec<PathBuf> {
 }
 
 fn description(skill_md: &Path) -> String {
-    let text = std::fs::read_to_string(skill_md).unwrap_or_default();
-    text.lines()
-        .skip_while(|l| l.trim() != "---")
-        .skip(1)
-        .take_while(|l| l.trim() != "---")
-        .find_map(|l| l.strip_prefix("description:"))
-        .map(|d| d.trim().trim_matches('"').to_owned())
-        .unwrap_or_default()
+    let (meta, _) = crate::auto::frontmatter(&std::fs::read_to_string(skill_md).unwrap_or_default());
+    meta.into_iter().find(|(k, _)| k == "description").map(|(_, v)| v).unwrap_or_default()
 }
 
 pub fn list(root: &Path) -> Vec<Skill> {
