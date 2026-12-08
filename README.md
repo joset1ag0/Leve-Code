@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/leve.png" width="128" alt="Seriema correndo, mascote do leve"></p>
+<p align="center"><img src="assets/banner.png" alt="Seriema correndo pelo cerrado, mascote do leve, deixando um rastro de terminal"></p>
 
 # leve (leve code)
 
