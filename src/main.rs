@@ -181,7 +181,6 @@ struct App {
     mode: Mode,
     msg: String,
     confirm: Option<char>,
-    next_id: u64,
     tx: Sender<Msg>,
     dirty: bool,
     quit: bool,
@@ -323,7 +322,6 @@ impl App {
             mode: Mode::Normal,
             msg: String::new(),
             confirm: None,
-            next_id: 1,
             tx,
             dirty: false,
             quit: false,
@@ -420,9 +418,11 @@ impl App {
         app
     }
 
+    /// Número de aba, único no processo: ao trocar de workspace nasce outro `App`, e os
+    /// avisos dos terminais do anterior ainda chegam pelo mesmo canal.
     fn id(&mut self) -> u64 {
-        self.next_id += 1;
-        self.next_id
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
     fn snapshot(&mut self) -> State {
@@ -2017,7 +2017,6 @@ fn housekeeping(app: &mut App, last_save: &mut Instant) {
         // Os terminais do workspace anterior terminam; o estado dele fica salvo.
         app.save();
         let mut next = App::new(path, app.tx.clone(), app.scan.clone());
-        next.next_id = app.next_id;
         next.pixels = app.pixels;
         // Cofres abertos e conversas já lidas valem para qualquer workspace.
         next.vaults = std::mem::take(&mut app.vaults);

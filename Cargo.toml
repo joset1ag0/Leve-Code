@@ -1,6 +1,6 @@
 [package]
 name = "leve"
-version = "0.6.3"
+version = "0.6.4"
 edition = "2021"
 license = "MIT"
 repository = "https://github.com/joset1ag0/Leve-Code"

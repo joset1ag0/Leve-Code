@@ -244,8 +244,11 @@ impl Term {
         self.alive = false;
         self.writer = None;
         self.master = None;
+        // Fora do laço da tela: se o processo ainda vive, esperar aqui travaria o leve.
         if let Some(mut c) = self.child.take() {
-            let _ = c.wait();
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
         }
         self.parser
             .process("\r\n\x1b[2m[processo terminou: Enter reinicia]\x1b[0m\r\n".as_bytes());
