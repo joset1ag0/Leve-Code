@@ -48,6 +48,52 @@ pub(crate) fn wrap(text: &str, width: usize, lines: usize) -> Vec<String> {
     out
 }
 
+/// Abas da tela inicial: as conversas e os projetos mais abertos em cada período (em dias).
+const TABS: [(&str, u64); 5] = [("conversas", 0), ("em alta hoje", 1), ("na semana", 7), ("no mês", 30), ("no ano", 365)];
+
+fn opens_file() -> Option<std::path::PathBuf> {
+    Some(crate::state::state_dir()?.join("aberturas.tsv"))
+}
+
+/// Anota que a pasta foi aberta agora: é o que conta para os projetos em alta.
+pub fn record_open(root: &std::path::Path) {
+    use std::io::Write;
+    let Some(f) = opens_file() else { return };
+    let _ = std::fs::create_dir_all(f.parent().unwrap());
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(f) {
+        let _ = writeln!(file, "{now}\t{}", root.display());
+    }
+}
+
+/// Pastas mais abertas nos últimos `days` dias, da mais para a menos aberta.
+fn trending(days: u64) -> Vec<Session> {
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    let text = opens_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let mut count: std::collections::HashMap<&str, (usize, u64)> = std::collections::HashMap::new();
+    for line in text.lines() {
+        let Some((at, path)) = line.split_once('\t') else { continue };
+        let Ok(at) = at.parse::<u64>() else { continue };
+        if now.saturating_sub(at) <= days * 86_400 {
+            let e = count.entry(path).or_default();
+            (e.0, e.1) = (e.0 + 1, e.1.max(at));
+        }
+    }
+    let mut list: Vec<(&str, (usize, u64))> = count.into_iter().collect();
+    list.sort_by(|a, b| (b.1).cmp(&a.1));
+    list.into_iter()
+        .filter(|(path, _)| std::path::Path::new(path).is_dir())
+        .take(12)
+        .map(|(path, (n, at))| {
+            let cwd = std::path::PathBuf::from(path);
+            let title = cwd.file_name().map_or_else(|| path.to_owned(), |n| n.to_string_lossy().into_owned());
+            let times = if n == 1 { "aberto 1 vez".to_owned() } else { format!("aberto {n} vezes") };
+            Session { id: String::new(), cwd, title, last: String::new(), summary: times, when: UNIX_EPOCH + Duration::from_secs(at), busy: false }
+        })
+        .collect()
+}
+
 fn tilde(path: &std::path::Path) -> String {
     match crate::state::home().and_then(|h| path.strip_prefix(h).ok().map(|p| p.to_path_buf())) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
@@ -130,7 +176,28 @@ impl App {
         }
         y += 2;
 
+        // Abas: as conversas, ou os projetos mais abertos em cada período.
+        let mut tx = x;
+        for (i, (name, _)) in TABS.iter().enumerate() {
+            let text = format!(" {name} ");
+            let tw = text.chars().count() as u16;
+            if tx + tw > x + w {
+                break;
+            }
+            let st = if i == self.home_tab {
+                Style::default().fg(Color::Black).bg(accent).add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(soft)
+            };
+            buf.set_string(tx, y, &text, st);
+            self.home_acts.push((Rect::new(tx, y, tw, 1), char::from(b'0' + i as u8)));
+            tx += tw + 1;
+        }
+        y += 2;
+        let trend = self.home_tab > 0;
+
         // Campo de busca, com os dois jeitos de buscar ao lado.
+        if !trend {
         let buttons = [('\n', " buscar "), ('i', " buscar com IA ")];
         let bw: u16 = buttons.iter().map(|(_, t)| t.chars().count() as u16 + 1).sum();
         let fw = w.saturating_sub(bw);
@@ -157,9 +224,12 @@ impl App {
             bx += tw + 1;
         }
         y += 2;
+        }
 
         let searching = !self.home_query.is_empty() && !self.home_typing;
         let label = match (self.loaded && !self.home_busy, self.sessions.is_empty()) {
+            _ if trend && self.home_trend.is_empty() => "Nenhum projeto aberto neste período.",
+            _ if trend => "projetos que você mais abriu no período · Enter ou clique abre",
             (false, _) => "procurando…",
             (true, true) if searching => "Nenhuma conversa encontrada. Tente outras palavras, ou buscar com IA.",
             (true, true) if self.home_shelf => "Nenhuma conversa arquivada.",
@@ -171,7 +241,7 @@ impl App {
         buf.set_stringn(x, y, label, w as usize, Style::default().fg(soft));
         let shelf = if self.home_shelf { " ver as recentes " } else { " ver as arquivadas " };
         let sw = shelf.chars().count() as u16;
-        if sw + 30 < w {
+        if sw + 30 < w && !trend {
             buf.set_string(x + w - sw, y, shelf, Style::default().bg(card_sel));
             self.home_acts.push((Rect::new(x + w - sw, y, sw, 1), 'v'));
         }
@@ -183,7 +253,7 @@ impl App {
         } else if self.home_sel >= self.home_top + fit {
             self.home_top = self.home_sel + 1 - fit;
         }
-        let shown: Vec<Session> = self.sessions.iter().skip(self.home_top).take(fit).cloned().collect();
+        let shown: Vec<Session> = self.home_list().iter().skip(self.home_top).take(fit).cloned().collect();
         let inner = w.saturating_sub(4) as usize;
         for (n, s) in shown.iter().enumerate() {
             if y + CARD_H > bottom {
@@ -207,7 +277,7 @@ impl App {
             }
             buf.set_stringn(x + 2, y + 1, meta, inner, Style::default().fg(accent));
             // A conversa escolhida mostra o que dá para fazer com ela.
-            if selected && w > 50 {
+            if selected && w > 50 && !trend {
                 let ask = self.home_del.as_deref() == Some(s.id.as_str());
                 let acts = [
                     ('a', if self.home_shelf { " desarquivar " } else { " arquivar " }),
@@ -230,8 +300,25 @@ impl App {
         }
     }
 
+    /// O que a lista da tela inicial mostra agora: conversas ou projetos em alta.
+    fn home_list(&self) -> &Vec<Session> {
+        if self.home_tab > 0 { &self.home_trend } else { &self.sessions }
+    }
+
+    fn home_show(&mut self, tab: usize) {
+        self.home_tab = tab.min(TABS.len() - 1);
+        self.home_trend = if self.home_tab > 0 { trending(TABS[self.home_tab].1) } else { Vec::new() };
+        (self.home_sel, self.home_top, self.home_typing, self.home_del) = (0, 0, false, None);
+    }
+
     /// Botões da tela inicial: busca, arquivadas e o que fazer com a conversa escolhida.
     fn home_act(&mut self, act: char) {
+        if let Some(tab) = act.to_digit(10) {
+            return self.home_show(tab as usize);
+        }
+        if self.home_tab > 0 {
+            return;
+        }
         let picked = self.sessions.get(self.home_sel).map(|s| (s.id.clone(), s.title.clone()));
         if act != 'd' {
             self.home_del = None;
@@ -301,13 +388,15 @@ impl App {
             return;
         }
         match k.code {
-            _ if nav(&k, self.sessions.len(), &mut self.home_sel) => self.home_del = None,
+            _ if nav(&k, self.home_list().len(), &mut self.home_sel) => self.home_del = None,
+            KeyCode::Right => self.home_show(self.home_tab + 1),
+            KeyCode::Left => self.home_show(self.home_tab.saturating_sub(1)),
             KeyCode::Enter => self.open_session(self.home_sel),
             KeyCode::Char('r') => {
                 let _ = self.scan.send(Ask::Scan);
                 self.msg = "atualizando as conversas".into();
             }
-            KeyCode::Char(c @ ('/' | 'a' | 'd' | 'v' | 'i')) => self.home_act(c),
+            KeyCode::Char(c @ ('/' | 'a' | 'd' | 'v' | 'i' | '0'..='4')) => self.home_act(c),
             KeyCode::Tab if self.sidebar => self.focus = Focus::Tree,
             KeyCode::Esc if !self.home_query.is_empty() => {
                 self.home_query.clear();
@@ -321,7 +410,7 @@ impl App {
     pub(crate) fn home_mouse(&mut self, x: u16, y: u16, left: bool, wheel: isize) {
         let inside = |r: &Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
         if wheel != 0 {
-            let last = self.sessions.len().saturating_sub(1) as isize;
+            let last = self.home_list().len().saturating_sub(1) as isize;
             self.home_sel = (self.home_sel as isize - wheel).clamp(0, last) as usize;
         } else if let Some(&(_, key)) = self.home_chips.iter().find(|(r, _)| inside(r)) {
             if left {
@@ -345,15 +434,20 @@ impl App {
 
     /// Continua a conversa: na pasta dela, trocando de workspace se for outra.
     fn open_session(&mut self, i: usize) {
-        let Some(s) = self.sessions.get(i).cloned() else { return };
+        let Some(s) = self.home_list().get(i).cloned() else { return };
+        // Projeto em alta não tem conversa: só abre a pasta.
+        let project = s.id.is_empty();
         match std::fs::canonicalize(&s.cwd) {
+            Ok(p) if p == self.root && project => self.msg = "essa já é a pasta aberta".into(),
             Ok(p) if p == self.root => self.resume_here(s.id, &s.title),
             Ok(p) if p.is_dir() => {
                 if self.unsaved() {
                     self.msg = "salve os arquivos abertos antes de trocar de workspace".into();
                 } else {
                     self.switch = Some(p);
-                    self.resume = Some((s.id, s.title));
+                    if !project {
+                        self.resume = Some((s.id, s.title));
+                    }
                 }
             }
             _ => self.msg = "a pasta dessa conversa não existe mais".into(),

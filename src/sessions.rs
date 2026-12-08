@@ -76,15 +76,16 @@ pub(crate) fn tokens(text: &str) -> impl Iterator<Item = String> + '_ {
         .map(move |w| w.chars().flat_map(char::to_lowercase).map(fold).collect())
 }
 
+/// Cada documento é (quantas vezes cada palavra aparece, total de palavras).
 /// Ordena os documentos pela busca (BM25): palavra rara pesa mais, e repetir a
 /// palavra num texto longo pesa menos. Cada palavra da busca vale também como
 /// começo de palavra. Com `all`, só entra quem tem todas as palavras.
-fn rank(docs: &[&Parsed], query: &str, all: bool) -> Vec<usize> {
+pub(crate) fn rank(docs: &[(&HashMap<String, u32>, u32)], query: &str, all: bool) -> Vec<usize> {
     let terms: Vec<String> = tokens(query).collect();
     if terms.is_empty() || docs.is_empty() {
         return Vec::new();
     }
-    let average = docs.iter().map(|d| d.words as f32).sum::<f32>() / docs.len() as f32;
+    let average = docs.iter().map(|d| d.1 as f32).sum::<f32>() / docs.len() as f32;
     let mut score = vec![0f32; docs.len()];
     let mut hits = vec![0usize; docs.len()];
     for term in &terms {
@@ -92,15 +93,15 @@ fn rank(docs: &[&Parsed], query: &str, all: bool) -> Vec<usize> {
         let count: Vec<u32> = docs
             .iter()
             .map(|d| match prefix {
-                true => d.terms.iter().filter(|(w, _)| w.starts_with(term.as_str())).map(|(_, n)| *n).sum(),
-                false => d.terms.get(term).copied().unwrap_or(0),
+                true => d.0.iter().filter(|(w, _)| w.starts_with(term.as_str())).map(|(_, n)| *n).sum(),
+                false => d.0.get(term).copied().unwrap_or(0),
             })
             .collect();
         let with = count.iter().filter(|n| **n > 0).count() as f32;
         let rarity = ((docs.len() as f32 - with + 0.5) / (with + 0.5) + 1.0).ln();
         for (i, n) in count.iter().enumerate().filter(|(_, n)| **n > 0) {
             let n = *n as f32;
-            let size = docs[i].words as f32 / average.max(1.0);
+            let size = docs[i].1 as f32 / average.max(1.0);
             score[i] += rarity * n * 2.2 / (n + 1.2 * (0.25 + 0.75 * size));
             hits[i] += 1;
         }
@@ -481,7 +482,11 @@ impl Worker {
         }
         self.parsed.retain(|p, _| docs.iter().any(|(_, d)| d == p));
         let order: Vec<usize> = if searching {
-            let index: Vec<&Parsed> = docs.iter().filter_map(|(_, p)| self.parsed.get(p)?.1.as_ref()).collect();
+            let index: Vec<(&HashMap<String, u32>, u32)> = docs
+                .iter()
+                .filter_map(|(_, p)| self.parsed.get(p)?.1.as_ref())
+                .map(|p| (&p.terms, p.words))
+                .collect();
             let exact = rank(&index, &self.query, true);
             let order = if exact.is_empty() || self.smart { rank(&index, &self.query, false) } else { exact };
             if self.smart { self.choose(&docs, &order) } else { order }

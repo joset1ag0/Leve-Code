@@ -4,6 +4,8 @@
 
 Editor de código leve e rápido, feito em Rust, com Claude Code embutido: terminal, assistente de IA com memória, cofre de segredos e servidor MCP num binário só. O mascote é a seriema, a ave corredora do cerrado.
 
+**Apoie o projeto:** o leve é mantido por uma pessoa só. Quem quiser contribuir pode mandar um Pix para a chave aleatória `5c8b899b-0acb-46af-8da4-82e2e34fdfbd` ([mais sobre apoiar](#apoie-o-projeto)).
+
 *leve code is a lightweight code editor and terminal written in Rust, with Claude Code built in: AI assistant with memory, secrets vault and MCP server in a single 5 MB binary. Interface and docs in Brazilian Portuguese.*
 
 Um binário único de cerca de 5 MB, com janela própria, que junta árvore de pastas, abas de arquivo, vários terminais com memória, uma biblioteca de skills e plugins vindos do git. Feito para quem acha o VS Code pesado e trabalha com um agente no terminal.
@@ -130,6 +132,10 @@ O resumo é feito pelo próprio Claude Code, em segundo plano (`claude -p` com o
 
 Conversas disparadas por programa (`claude -p`, como as rotinas agendadas) não aparecem.
 
+### Projetos em alta
+
+Acima da lista há abas: "conversas" e os projetos que você mais abriu "hoje", "na semana", "no mês" e "no ano" (últimas 24 horas, 7, 30 e 365 dias). Conta uma abertura cada vez que o leve abre uma pasta, ao iniciar ou ao trocar de workspace. ← e → (ou `0` a `4`, ou um clique) trocam de aba; Enter ou um clique abre o projeto. As aberturas ficam em `~/.local/state/leve/aberturas.tsv`, só no seu computador.
+
 ### Buscar, arquivar e excluir conversas
 
 O campo de busca (clique nele, ou `/`) procura em todas as conversas do Claude Code, não só nas recentes:
@@ -184,9 +190,12 @@ Cada aba do Claude Code aberta pelo leve sobe com um servidor MCP do próprio le
 | `cofre_rodar` | roda um comando com os segredos de um grupo no ambiente e devolve a saída sem os valores |
 | `cofre_usar_grupo` | escolhe o grupo que as abas novas recebem |
 | `loja_instalar` | instala uma extensão da loja, ou um repositório do GitHub |
+| `projeto_buscar` | procura nos arquivos do projeto e devolve os mais relevantes, com as linhas que batem |
 | `extensao_rodar` | roda um comando de uma extensão instalada (salvar um link, por exemplo) e devolve a saída |
 
 Assim dá para trabalhar com chaves sem que elas passem pelo modelo: ao abrir um projeto que precisa de uma variável (um `.env`, um token), o agente cadastra o nome com `cofre_pedir_valor`, você digita o valor na tela, e ele usa com `cofre_rodar`, escrevendo o comando com `$NOME`. Na saída que volta para ele, cada valor aparece como `***NOME***`. Essa troca cobre o valor escrito tal como é; um comando que o transforme (em base64, por exemplo) escaparia dela, e o Claude Code pede a sua permissão a cada comando justamente para você ver o que vai rodar. Para o agente não alcançar os valores por outro caminho, não deixe um grupo "em uso" nas abas do Claude: o que entra como variável de ambiente da aba, o agente consegue ler.
+
+A `projeto_buscar` é a busca do próprio leve, em Rust, com a mesma ordenação da busca das conversas: acha por palavras, sem ligar para acento ou maiúscula, valendo começo de palavra e os pedaços de nomes compostos (`store_install`, `storeInstall`), e respeita o `.gitignore`. O índice fica na memória e só relê o arquivo que mudou. Serve para o modelo saber onde olhar antes de abrir arquivos, gastando menos.
 
 O que o agente não faz por essas ferramentas: ler o valor de um segredo, digitar a senha de um cofre, apagar cofre, grupo, segredo ou extensão. Um agente só alcança os segredos como qualquer programa da aba: pelas variáveis de ambiente do grupo em uso.
 
@@ -360,6 +369,7 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/vault.rs` | cofres de segredos |
 | `src/panel.rs` | painéis de lista com botões e formulários |
 | `src/mcp.rs` | MCP interno, para o Claude das abas operar o leve |
+| `src/search.rs` | busca nos arquivos do projeto, para o modelo |
 | `src/memory.rs` | memória e papel do assistente |
 | `src/web.rs` | acesso de outros agentes ao MCP, por HTTP |
 

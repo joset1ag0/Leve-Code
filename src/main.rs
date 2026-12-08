@@ -12,6 +12,8 @@ mod memory;
 mod mcp;
 mod panel;
 mod plugins;
+#[cfg(unix)]
+mod search;
 mod sessions;
 mod skills;
 mod state;
@@ -239,6 +241,9 @@ struct App {
     /// Botões da busca e da conversa escolhida, e a ação de cada um.
     home_acts: Vec<(Rect, char)>,
     home_query: String,
+    /// Aba da tela inicial: 0 são as conversas; as outras, os projetos em alta.
+    home_tab: usize,
+    home_trend: Vec<sessions::Session>,
     /// Marca do último pedido de lista feito; ver `sessions::view_key`.
     home_view: String,
     /// O teclado está no campo de busca.
@@ -285,6 +290,7 @@ impl App {
             assist::mark_open(&root);
             assist::load(&root)
         };
+        home::record_open(&root);
         let st = state::load(&root);
         // Workspace novo começa nas conversas recentes, sem busca.
         let _ = scan.send(sessions::Ask::Archived(false));
@@ -347,6 +353,8 @@ impl App {
             home_chips: Vec::new(),
             home_acts: Vec::new(),
             home_query: String::new(),
+            home_tab: 0,
+            home_trend: Vec::new(),
             home_view: sessions::view_key(false, false, ""),
             home_typing: false,
             home_shelf: false,
@@ -1859,7 +1867,7 @@ impl App {
                 if self.home_typing {
                     " Enter busca por palavras · Tab busca com IA · Esc limpa".into()
                 } else {
-                    " ↑↓ escolhe · Enter continua · / busca · a arquiva · d exclui · Ctrl-A ? ajuda".into()
+                    " ↑↓ escolhe · ←→ troca de aba · Enter abre · / busca · a arquiva · d exclui · Ctrl-A ? ajuda".into()
                 }
             }
             _ => match self.tabs.get(self.active) {

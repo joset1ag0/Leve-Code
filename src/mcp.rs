@@ -139,6 +139,16 @@ pub(crate) fn tools() -> Value {
             &["numero"],
         ),
         tool(
+            "projeto_buscar",
+            "Procura nos arquivos do projeto aberto no leve e devolve os arquivos mais relevantes, cada um com os números e o texto das linhas que batem. Use ANTES de varrer pastas ou abrir arquivos às cegas, para saber onde algo está: uma função, uma mensagem, uma configuração, um assunto. Acha por palavras (não por expressão regular), sem ligar para acento ou maiúscula, valendo começo de palavra e os pedaços de nomes compostos (store_install, storeInstall). Respeita o .gitignore.",
+            json!({
+                "texto": text("Palavras a procurar, como: instalar extensao loja."),
+                "pasta": text("Opcional: só dentro desta pasta do projeto, como src."),
+                "limite": { "type": "integer", "description": "Quantos arquivos devolver; padrão 8, máximo 20." },
+            }),
+            &["texto"],
+        ),
+        tool(
             "extensao_rodar",
             "Roda um comando de uma extensão instalada no leve e devolve o que ele escreveu. É por aqui que se usam as extensões: salvar e listar links, anotar e buscar na memória do projeto, e o que mais estiver instalado. Os comandos de cada extensão aparecem em leve_estado, no campo comandos. Roda sem teclado: passe em argumentos tudo o que o comando perguntaria (para salvar um link, o endereço e depois o título).",
             json!({
@@ -164,6 +174,10 @@ fn forward(tool: &str, args: &Value) -> (bool, String) {
             (Some(root), "memoria_buscar") => {
                 let found = crate::memory::find(&root, &s("texto"));
                 Ok(if found.is_empty() { "nenhuma anotação".into() } else { crate::memory::show(&found) })
+            }
+            (Some(root), "projeto_buscar") => {
+                let limit = args.get("limite").and_then(Value::as_u64).unwrap_or(8) as usize;
+                crate::search::find(&root, &s("texto"), &s("pasta"), limit)
             }
             (Some(root), "memoria_esquecer") => {
                 let n = args.get("numero").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -202,7 +216,7 @@ pub fn serve() {
                 "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "leve", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. As extensões instaladas (links, memória...) se usam com extensao_rodar. Valores de segredos nunca são mostrados. Quando o projeto precisar de uma chave ou senha (uma variável de .env, um token), não peça o valor na conversa: cadastre com cofre_pedir_valor, que a pessoa digita na tela, e use com cofre_rodar, que roda o comando com os segredos no ambiente e devolve a saída sem os valores.",
+                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. Para achar onde algo está no projeto, use projeto_buscar antes de varrer pastas. As extensões instaladas (links, memória...) se usam com extensao_rodar. Valores de segredos nunca são mostrados. Quando o projeto precisar de uma chave ou senha (uma variável de .env, um token), não peça o valor na conversa: cadastre com cofre_pedir_valor, que a pessoa digita na tela, e use com cofre_rodar, que roda o comando com os segredos no ambiente e devolve a saída sem os valores.",
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
@@ -346,6 +360,15 @@ impl App {
                     text
                 };
                 let _ = reply.send(run_sh(&script, &[], &env, &root, 120).map(clean).map_err(clean));
+            });
+            return;
+        }
+        if tool == "projeto_buscar" {
+            // A primeira busca lê o projeto inteiro: roda fora do laço da tela.
+            let (root, text, within) = (self.root.clone(), s("texto"), s("pasta"));
+            let limit = a.get("limite").and_then(Value::as_u64).unwrap_or(8) as usize;
+            std::thread::spawn(move || {
+                let _ = reply.send(crate::search::find(&root, &text, &within, limit));
             });
             return;
         }
