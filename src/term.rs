@@ -19,6 +19,8 @@ pub enum Msg {
     /// Pedido do acesso externo (HTTP) e por onde vai a resposta.
     #[cfg(unix)]
     Web(crate::web::Request, Sender<crate::web::Answer>),
+    /// Resposta de um comando de tela de extensão: número do pedido e a saída.
+    Screen(u64, Result<String, String>),
     /// Lista nova das conversas recentes do Claude, para a tela inicial.
     /// A segunda parte diz a que pedido (busca, arquivadas) a lista responde.
     Sessions(Vec<crate::sessions::Session>, String),
@@ -205,6 +207,11 @@ impl Term {
             cmd.cwd(&self.cwd);
         }
         cmd.env("TERM", "xterm-256color");
+        // Um `claude` digitado no terminal acha por aqui o leve que abriu a aba.
+        #[cfg(unix)]
+        if let Some(sock) = crate::mcp::socket() {
+            cmd.env("LEVE_SOCK", sock);
+        }
         for (k, v) in self.env.drain(..) {
             cmd.env(k, v);
         }

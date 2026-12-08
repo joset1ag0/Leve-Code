@@ -41,6 +41,10 @@ Variáveis: declare em `:root { --nome: #cor; }` e use com `var(--nome)`. Trocar
 
 O que o leve não entender, ele ignora, sem quebrar o resto.
 
+## Componentes de extensões
+
+Uma extensão pode trazer componentes próprios num `tema.css` na raiz dela e usá-los nas telas que desenha (veja "Telas" no [EXTENSOES.md](EXTENSOES.md)). Eles aceitam `fundo`, `texto` e `raio`, e o estado `:escolhido`. Para mudar um deles, repita o nome no seu `tema.css`.
+
 ## Exemplo: tema claro
 
 ```css

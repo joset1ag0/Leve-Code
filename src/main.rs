@@ -12,6 +12,7 @@ mod memory;
 mod mcp;
 mod panel;
 mod plugins;
+mod screen;
 #[cfg(unix)]
 mod search;
 mod sessions;
@@ -76,6 +77,7 @@ Ctrl-A é a tecla de comando. Depois dela:
   h  tela inicial: conversas   l  cofre de segredos
   j  loja de extensões         i  assistente com memória
   u  acesso de outros agentes ao assistente (MCP por HTTP)
+  d  ligar/desligar as ferramentas do leve para o Claude (MCP)
   y  quando o assistente acorda e dorme
   s  biblioteca de skills      g  plugins e extensões
   a  agentes                   o  rotinas
@@ -152,6 +154,8 @@ enum Mode {
     Leader,
     Scroll,
     Form(Form),
+    /// Tela desenhada por uma extensão.
+    Screen(screen::Screen),
     Skills(Vec<Skill>, usize),
     Plugins(Vec<Plugin>, usize),
     Agents(Vec<Agent>, usize),
@@ -223,6 +227,13 @@ struct App {
     /// Botões do painel aberto e a tecla que cada um vale.
     btn_hits: Vec<(Rect, KeyCode)>,
     form_hits: Vec<(Rect, Hit)>,
+    screen_hits: Vec<(Rect, usize)>,
+    /// Número do último comando de tela pedido: resposta de outro número é velha.
+    screen_seq: u64,
+    /// As ferramentas do leve (MCP interno) estão ligadas para os agentes.
+    mcp_on: bool,
+    /// Um cofre foi aberto e a assinatura da ligação está gravada nele.
+    mcp_signed: bool,
     chip_hits: Vec<(Rect, usize)>,
     /// Área da janela aberta por cima; clique fora dela fecha a lista.
     panel_rect: Rect,
@@ -346,6 +357,13 @@ impl App {
             list_hit: None,
             btn_hits: Vec::new(),
             form_hits: Vec::new(),
+            screen_hits: Vec::new(),
+            screen_seq: 0,
+            #[cfg(unix)]
+            mcp_on: mcp::enabled(),
+            #[cfg(not(unix))]
+            mcp_on: false,
+            mcp_signed: false,
             chip_hits: Vec::new(),
             panel_rect: Rect::default(),
             cursor: None,
@@ -597,17 +615,25 @@ impl App {
         }
     }
 
-    fn run_command(&mut self, c: &ExtCommand) {
+    /// Arquivo da aba ativa, ou o selecionado na árvore; vazio se não houver.
+    fn context_file(&self) -> String {
         let file = match self.tabs.get(self.active) {
             Some(Tab::File(d)) => Some(d.path.clone()),
             Some(Tab::Image(i)) => Some(i.path.clone()),
             _ => self.tree.selected().map(|n| n.path.clone()),
         };
+        file.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
+    fn run_command(&mut self, c: &ExtCommand) {
+        if c.screen {
+            return self.open_screen(c);
+        }
         let argv = ["sh", "-c", c.run.as_str()].map(String::from).to_vec();
         let mut t = self.cmd_term(c.title.clone(), argv, self.root.clone());
         t.env = vec![
             ("LEVE_ROOT".into(), self.root.to_string_lossy().into_owned()),
-            ("LEVE_FILE".into(), file.map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()),
+            ("LEVE_FILE".into(), self.context_file()),
             ("LEVE_EXT_DIR".into(), c.dir.to_string_lossy().into_owned()),
         ];
         self.push_tab(Tab::Term(t));
@@ -688,11 +714,12 @@ impl App {
             }
             Msg::Ctl(tool, args, reply) => {
                 #[cfg(unix)]
-                self.ctl_reply(&tool, &args, reply);
+                self.ctl_gate(&tool, &args, reply);
                 #[cfg(not(unix))]
                 let _ = (tool, args, reply);
             }
             // Lista de um pedido que já não é o da tela (busca trocada no meio) não entra.
+            Msg::Screen(seq, result) => self.screen_done(seq, result),
             Msg::Sessions(_, view) if view != self.home_view => {}
             Msg::Sessions(list, _) => {
                 self.home_sel = self.home_sel.min(list.len().saturating_sub(1));
@@ -787,6 +814,12 @@ impl App {
             Mode::Form(_) => {
                 if left {
                     self.form_click(x, y);
+                }
+                return;
+            }
+            Mode::Screen(_) => {
+                if left {
+                    self.screen_click(x, y);
                 }
                 return;
             }
@@ -932,6 +965,7 @@ impl App {
             Mode::Form(form) => {
                 form.fields[form.focus].value.push_str(s.lines().next().unwrap_or(""));
             }
+            Mode::Screen(_) => self.screen_paste(s),
             Mode::Normal if self.focus == Focus::Main => match self.tabs.get_mut(self.active) {
                 Some(Tab::Term(t)) => {
                     t.note_input(false, false);
@@ -949,6 +983,7 @@ impl App {
         match std::mem::replace(&mut self.mode, Mode::Normal) {
             Mode::Help => {}
             Mode::Form(form) => self.form_key(k, form),
+            Mode::Screen(s) => self.screen_key(k, s),
             Mode::Skills(items, sel) => self.skills_key(k, items, sel),
             Mode::Plugins(items, sel) => self.plugins_key(k, items, sel),
             Mode::Agents(items, sel) => self.agents_key(k, items, sel),
@@ -1105,6 +1140,8 @@ impl App {
                 None => self.msg = "cor vale para guia de terminal".into(),
             },
             KeyCode::Char('m') => self.recall(),
+            #[cfg(unix)]
+            KeyCode::Char('d') => self.set_mcp(!self.mcp_on),
             KeyCode::Char('[') | KeyCode::PageUp => self.enter_scroll(),
             KeyCode::Char('?') => self.mode = Mode::Help,
             KeyCode::Char('q') => {
@@ -1869,6 +1906,7 @@ impl App {
         buf.set_style(area, st);
         let left = match &self.mode {
             Mode::Form(_) => " Tab muda de campo · Enter confirma · Esc cancela".into(),
+            Mode::Screen(_) => " Tab ou ↑↓ escolhe · Enter aciona · Esc fecha".into(),
             Mode::Leader => LEADER_HINT.into(),
             Mode::Help => " clique ou qualquer tecla fecha".into(),
             Mode::Normal | Mode::Scroll => self.status_text(),
@@ -2061,6 +2099,10 @@ fn main() {
     let (tx, rx) = mpsc::channel();
     #[cfg(unix)]
     mcp::listen(tx.clone());
+    #[cfg(unix)]
+    if mcp::enabled() {
+        mcp::register();
+    }
     let mut app = App::new(root, tx.clone(), sessions::start(tx.clone()));
     #[cfg(unix)]
     if let Some(a) = app.access.as_ref().filter(|a| a.on) {

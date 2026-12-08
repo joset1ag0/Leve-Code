@@ -19,6 +19,9 @@ pub const MAX_BYTES: u64 = 1024 * 1024;
 pub struct Command {
     pub title: String,
     pub run: String,
+    /// A saída do comando descreve uma tela, em vez de ir para um terminal.
+    #[serde(default)]
+    pub screen: bool,
 }
 
 #[derive(Deserialize)]
@@ -55,6 +58,7 @@ pub struct ExtCommand {
     pub dir: PathBuf,
     pub title: String,
     pub run: String,
+    pub screen: bool,
 }
 
 pub fn dir() -> Option<PathBuf> {
@@ -146,12 +150,17 @@ pub fn langs() -> Vec<Raw> {
     all().into_iter().filter_map(|(_, k)| if let Kind::Ext(m) = k { Some(m.langs) } else { None }).flatten().collect()
 }
 
+/// Arquivos `tema.css` das extensões: os componentes próprios de cada uma.
+pub fn theme_files() -> Vec<PathBuf> {
+    all().into_iter().filter(|(_, k)| matches!(k, Kind::Ext(_))).map(|(d, _)| d.join("tema.css")).collect()
+}
+
 pub fn commands() -> Vec<ExtCommand> {
     let mut out = Vec::new();
     for (dir, kind) in all() {
         if let Kind::Ext(m) = kind {
             for c in m.commands {
-                out.push(ExtCommand { ext: m.name.clone(), dir: dir.clone(), title: c.title, run: c.run });
+                out.push(ExtCommand { ext: m.name.clone(), dir: dir.clone(), title: c.title, run: c.run, screen: c.screen });
             }
         }
     }

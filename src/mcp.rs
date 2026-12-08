@@ -27,12 +27,58 @@ pub fn socket() -> Option<&'static PathBuf> {
     SOCKET.get()
 }
 
+/// Nome, no cofre, da assinatura da ligação das conversas com o leve.
+const SIGN: &str = "ASSINATURA";
+
+fn off_mark() -> Option<PathBuf> {
+    Some(crate::state::config()?.join("mcp-desligado"))
+}
+
+/// A pessoa não desligou as ferramentas do leve.
+pub fn enabled() -> bool {
+    !off_mark().is_some_and(|m| m.exists())
+}
+
+fn exe() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    // Executável trocado com o leve aberto: o caminho vem com " (deleted)" e não roda.
+    if exe.exists() {
+        return Some(exe);
+    }
+    let text = exe.to_string_lossy().into_owned();
+    Some(PathBuf::from(text.strip_suffix(" (deleted)").unwrap_or(&text)))
+}
+
+fn runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).or_else(crate::state::state_dir)
+}
+
+/// Deixa o leve cadastrado no Claude Code da pessoa, para qualquer conversa (aberta
+/// pelo leve ou digitando `claude` num terminal) enxergar as ferramentas sem configurar nada.
+pub fn register() {
+    std::thread::spawn(|| {
+        use std::process::{Command, Stdio};
+        let Some(exe) = exe() else { return };
+        let have = Command::new("claude").args(["mcp", "get", "leve"]).stdin(Stdio::null()).output();
+        let Ok(have) = have else { return };
+        if String::from_utf8_lossy(&have.stdout).contains(&*exe.to_string_lossy()) {
+            return;
+        }
+        let quiet = |c: &mut Command| {
+            let _ = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        };
+        quiet(Command::new("claude").args(["mcp", "remove", "--scope", "user", "leve"]));
+        quiet(Command::new("claude").args(["mcp", "add", "--scope", "user", "leve", "--"]).arg(exe).arg("mcp"));
+    });
+}
+
 /// Configuração que as abas do Claude recebem em `--mcp-config`.
 pub fn claude_config() -> Option<String> {
-    let exe = std::env::current_exe().ok()?;
+    let exe = exe()?;
     let sock = socket()?;
     Some(
         json!({ "mcpServers": { "leve": {
+            "type": "stdio",
             "command": exe,
             "args": ["mcp"],
             "env": { "LEVE_SOCK": sock },
@@ -62,6 +108,18 @@ pub(crate) fn tools() -> Value {
             "Abre um painel na tela do leve para a pessoa ver ou continuar com o mouse.",
             json!({ "painel": { "type": "string", "enum": ["inicio", "cofres", "loja", "plugins", "skills", "agentes", "rotinas", "comandos", "workspaces"] } }),
             &["painel"],
+        ),
+        tool(
+            "leve_abrir_terminal",
+            "Abre uma aba nova dentro do leve: um terminal, ou outra conversa do Claude Code. Use sempre que a pessoa pedir um terminal novo; não abra janela de terminal fora do leve.",
+            json!({ "tipo": { "type": "string", "enum": ["terminal", "claude"], "description": "Padrão: terminal." } }),
+            &[],
+        ),
+        tool(
+            "leve_conectar",
+            "Religa as ferramentas do leve depois que a pessoa as desligou (Ctrl-A d). Chame só quando a pessoa pedir, ou responder que sim quando você perguntar se quer ligar.",
+            json!({}),
+            &[],
         ),
         tool(
             "leve_abrir_arquivo",
@@ -162,9 +220,39 @@ pub(crate) fn tools() -> Value {
 }
 
 /// Repassa a chamada ao leve aberto e devolve (deu certo, texto).
+/// Liga no leve que abriu a aba. Se ele foi fechado e reaberto, o soquete mudou de
+/// nome: vale o único leve aberto, se houver só um.
+fn connect(path: &std::path::Path) -> Option<UnixStream> {
+    if let Ok(stream) = UnixStream::connect(path) {
+        return Some(stream);
+    }
+    let mut live = std::fs::read_dir(path.parent()?)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with("leve-") && name.ends_with(".sock")
+        })
+        .filter_map(|e| UnixStream::connect(e.path()).ok());
+    let first = live.next()?;
+    live.next().is_none().then_some(first)
+}
+
 fn forward(tool: &str, args: &Value) -> (bool, String) {
-    let closed = (false, "o leve não está aberto, ou esta aba não foi aberta por ele".to_owned());
-    let Some(path) = std::env::var_os("LEVE_SOCK") else {
+    let closed = (false, "o leve não está aberto (ou há mais de um aberto e esta conversa não foi aberta por nenhum deles)".to_owned());
+    // Conversa que o leve não abriu não sabe o soquete: vale o único leve aberto.
+    let stream = match std::env::var_os("LEVE_SOCK") {
+        Some(path) => connect(std::path::Path::new(&path)),
+        // O assistente que acordou sozinho (LEVE_ROOT) trabalha sem editor.
+        None if std::env::var_os("LEVE_ROOT").is_some() => None,
+        None => runtime_dir().and_then(|d| connect(&d.join("leve-0.sock"))),
+    };
+    let known = std::env::var_os("LEVE_SOCK").is_some();
+    let Some(mut stream) = stream else {
+        if known {
+            return closed;
+        }
         // Sem editor (o assistente acordou sozinho), a memória funciona direto nos arquivos.
         let root = std::env::var_os("LEVE_ROOT").map(PathBuf::from).or_else(|| std::env::current_dir().ok());
         let s = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
@@ -190,7 +278,6 @@ fn forward(tool: &str, args: &Value) -> (bool, String) {
             Err(text) => (false, text),
         };
     };
-    let Ok(mut stream) = UnixStream::connect(path) else { return closed };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(135)));
     if writeln!(stream, "{}", json!({ "tool": tool, "args": args })).is_err() {
         return closed;
@@ -216,7 +303,7 @@ pub fn serve() {
                 "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "leve", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. Para achar onde algo está no projeto, use projeto_buscar antes de varrer pastas. As extensões instaladas (links, memória...) se usam com extensao_rodar. Valores de segredos nunca são mostrados. Quando o projeto precisar de uma chave ou senha (uma variável de .env, um token), não peça o valor na conversa: cadastre com cofre_pedir_valor, que a pessoa digita na tela, e use com cofre_rodar, que roda o comando com os segredos no ambiente e devolve a saída sem os valores.",
+                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. O que a pessoa pedir que tenha a ver com a tela (terminal novo, abrir arquivo, painel, extensão, cofre) faça primeiro por estas ferramentas, dentro do leve: terminal novo é leve_abrir_terminal. Se o leve não tiver ferramenta para o pedido, diga isso e como fazer pelo próprio leve (tecla ou botão); só faça fora do leve se dentro não for possível, e avise. Se uma ferramenta responder que as ferramentas do leve estão desligadas, avise e pergunte se a pessoa quer ligar; com o sim, chame leve_conectar. Para achar onde algo está no projeto, use projeto_buscar antes de varrer pastas. As extensões instaladas (links, memória...) se usam com extensao_rodar. Depois de ligar a máquina, a primeira chamada pode responder que o leve pediu a senha do cofre na tela: avise a pessoa, espere e tente de novo; nunca peça a senha na conversa. Valores de segredos nunca são mostrados. Quando o projeto precisar de uma chave ou senha (uma variável de .env, um token), não peça o valor na conversa: cadastre com cofre_pedir_valor, que a pessoa digita na tela, e use com cofre_rodar, que roda o comando com os segredos no ambiente e devolve a saída sem os valores.",
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
@@ -241,8 +328,7 @@ pub fn serve() {
 
 /// Liga o soquete que recebe as chamadas e as entrega ao laço principal.
 pub fn listen(tx: Sender<Msg>) {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).or_else(crate::state::state_dir);
-    let Some(dir) = dir else { return };
+    let Some(dir) = runtime_dir() else { return };
     let _ = std::fs::create_dir_all(&dir);
     // Soquetes de execuções que já terminaram ficam para trás: limpa.
     for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
@@ -331,6 +417,64 @@ fn run_sh(
 
 impl App {
     /// Responde a uma chamada do MCP. Comando de extensão pode demorar: roda fora do laço da tela.
+    /// Liga ou desliga as ferramentas do leve para os agentes; fica gravado.
+    pub(crate) fn set_mcp(&mut self, on: bool) {
+        self.mcp_on = on;
+        if on {
+            register();
+        }
+        if let Some(mark) = off_mark() {
+            let _ = if on { std::fs::remove_file(mark) } else { std::fs::write(mark, "") };
+        }
+        self.msg = if on { "ferramentas do leve ligadas para o Claude" } else { "ferramentas do leve desligadas; Ctrl-A d liga de novo" }.into();
+    }
+
+    /// Porta de entrada do MCP interno. As ferramentas só valem com um cofre aberto:
+    /// depois de ligar a máquina, a primeira chamada faz o leve pedir a senha do cofre
+    /// na tela (ou criar o primeiro cofre), sem a pessoa configurar nada.
+    pub(crate) fn ctl_gate(&mut self, tool: &str, a: &Value, reply: Sender<Result<String, String>>) {
+        if tool == "leve_conectar" {
+            let was = self.mcp_on;
+            self.set_mcp(true);
+            let _ = reply.send(Ok(if was { "já estava conectado ao leve" } else { "conectado ao leve" }.into()));
+            return;
+        }
+        if !self.mcp_on {
+            let _ = reply.send(Err("as ferramentas do leve estão desligadas (a pessoa desligou com Ctrl-A d). Diga isso em uma linha e pergunte se ela quer ligar; se disser que sim, chame leve_conectar e refaça o pedido".into()));
+            return;
+        }
+        if !self.mcp_signed {
+            let mut open: Vec<&String> = self.vaults.keys().collect();
+            open.sort();
+            let Some(name) = open.first().map(|n| (*n).clone()) else {
+                let text = if matches!(self.mode, Mode::Form(_)) {
+                    "o leve está esperando a pessoa digitar a senha do cofre na tela; peça para ela digitar e tente de novo"
+                } else if let Some(first) = vault::list().into_iter().next() {
+                    self.ask(Prompt::Unlock(first, false), String::new());
+                    "para liberar as ferramentas, o leve pediu a senha do cofre na tela; peça para a pessoa digitar e tente de novo"
+                } else {
+                    self.ask(Prompt::NewVault, String::new());
+                    "ainda não há cofre: o leve abriu na tela o formulário para criar um, com senha; peça para a pessoa preencher e tente de novo"
+                };
+                let _ = reply.send(Err(text.into()));
+                return;
+            };
+            // A assinatura desta ligação fica guardada no cofre aberto.
+            if let Some(v) = self.vaults.get_mut(&name) {
+                let group = v.groups.entry(crate::web::GROUP.into()).or_default();
+                if !group.contains_key(SIGN) {
+                    group.insert(SIGN.into(), crate::web::new_token());
+                    if let Err(e) = v.save() {
+                        let _ = reply.send(Err(format!("não consegui gravar a assinatura no cofre: {e}")));
+                        return;
+                    }
+                }
+            }
+            self.mcp_signed = true;
+        }
+        self.ctl_reply(tool, a, reply);
+    }
+
     pub(crate) fn ctl_reply(&mut self, tool: &str, a: &Value, reply: Sender<Result<String, String>>) {
         let s = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").trim().to_owned();
         if tool == "cofre_rodar" {
@@ -423,6 +567,15 @@ impl App {
                 };
                 self.leader(KeyEvent::new(KeyCode::Char(key), KeyModifiers::NONE));
                 Ok(format!("painel {} aberto na tela", s("painel")))
+            }
+            "leve_abrir_terminal" => {
+                if typing {
+                    return busy();
+                }
+                let claude = s("tipo") == "claude";
+                self.mode = Mode::Normal;
+                self.new_term(if claude { crate::term::Kind::Claude } else { crate::term::Kind::Shell }, None);
+                Ok(if claude { "aba nova do Claude aberta no leve" } else { "terminal novo aberto numa aba do leve" }.into())
             }
             "leve_abrir_arquivo" => {
                 let path = std::fs::canonicalize(self.root.join(s("caminho"))).map_err(|e| e.to_string())?;

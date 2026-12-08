@@ -82,6 +82,14 @@ impl Theme {
     pub fn load(root: &Path) -> Theme {
         let mut rules = HashMap::new();
         parse(DEFAULT, &mut rules);
+        // Extensão só acrescenta componentes: não muda os que já existem.
+        let mut extra = HashMap::new();
+        for css in crate::plugins::theme_files().into_iter().filter_map(|f| std::fs::read_to_string(f).ok()) {
+            parse(&css, &mut extra);
+        }
+        for (name, rule) in extra {
+            rules.entry(name).or_insert(rule);
+        }
         for file in [user_file(), Some(project_file(root))].into_iter().flatten() {
             if let Ok(css) = std::fs::read_to_string(file) {
                 parse(&css, &mut rules);

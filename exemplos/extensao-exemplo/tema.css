@@ -1,0 +1,3 @@
+/* Componente próprio desta extensão, usado em tela.sh com "class": "exemplo-nota". */
+exemplo-nota { fundo: #243447; texto: #cfe3ff; raio: 8; }
+exemplo-nota:escolhido { fundo: #2f4a68; }

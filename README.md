@@ -187,6 +187,8 @@ Cada aba do Claude Code aberta pelo leve sobe com um servidor MCP do próprio le
 | `leve_estado` | mostra projeto, abas, cofres, grupos, nomes dos segredos, extensões instaladas e as da loja |
 | `leve_abrir_painel` | abre um painel na tela (início, cofres, loja, plugins, skills, agentes, rotinas, comandos, workspaces) |
 | `leve_abrir_arquivo` | abre um arquivo do projeto numa aba |
+| `leve_abrir_terminal` | abre uma aba nova no leve: terminal ou outra conversa do Claude |
+| `leve_conectar` | religa as ferramentas depois que você as desligou |
 | `cofre_pedir_senha` | abre na tela o formulário de senha de um cofre trancado, para você digitar |
 | `cofre_criar_grupo` | cria um grupo num cofre aberto |
 | `cofre_definir_segredo` | grava um segredo; só troca um que já existe se for pedido |
@@ -204,6 +206,16 @@ A `projeto_buscar` é a busca do próprio leve, em Rust, com a mesma ordenação
 O que o agente não faz por essas ferramentas: ler o valor de um segredo, digitar a senha de um cofre, apagar cofre, grupo, segredo ou extensão. Um agente só alcança os segredos como qualquer programa da aba: pelas variáveis de ambiente do grupo em uso.
 
 O servidor fala com o leve aberto por um soquete local que só o seu usuário acessa. Fora de uma aba do leve, `leve mcp` responde que o leve não está aberto. Só existe em Linux e macOS.
+
+### Como a conversa se liga ao leve
+
+Não há o que configurar. Ao abrir, o leve se cadastra sozinho no Claude Code (`claude mcp add --scope user leve`), então qualquer conversa enxerga as ferramentas: a aberta pelo leve e a de um `claude` digitado num terminal. Com um leve só aberto, a conversa acha esse; com mais de um, vale o que abriu a aba.
+
+As ferramentas só respondem com um cofre aberto. Depois de ligar a máquina, a primeira chamada do agente faz o leve pedir a senha do cofre na tela; se não existe cofre, ele abre o formulário para criar um. A senha é digitada na tela, nunca na conversa. Com o cofre aberto, o leve grava nele a assinatura da ligação (grupo `leve-mcp`, chave `ASSINATURA`) e libera as ferramentas até ser fechado.
+
+Ctrl-A `d` desliga as ferramentas (e liga de novo). Desligadas, o agente avisa e pergunta se você quer ligar; com o seu sim na conversa, ele mesmo religa.
+
+Pedidos que têm a ver com a tela, como um terminal novo, o agente faz primeiro dentro do leve.
 
 ## Assistente com memória
 
@@ -372,6 +384,8 @@ Rust, com [ratatui](https://ratatui.rs) para a tela, [portable-pty](https://crat
 | `src/sessions.rs` | conversas recentes do Claude e os resumos |
 | `src/vault.rs` | cofres de segredos |
 | `src/panel.rs` | painéis de lista com botões e formulários |
+| `src/screen.rs` | telas desenhadas por extensões |
+| `src/theme.rs` | tema da janela e componentes |
 | `src/mcp.rs` | MCP interno, para o Claude das abas operar o leve |
 | `src/search.rs` | busca nos arquivos do projeto, para o modelo |
 | `src/memory.rs` | memória e papel do assistente |

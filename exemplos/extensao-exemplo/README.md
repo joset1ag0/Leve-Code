@@ -1,6 +1,6 @@
 # Extensão de exemplo
 
-Mostra as três coisas que uma extensão do leve pode trazer: um comando, uma linguagem e uma skill. O contrato completo está em [EXTENSOES.md](../../EXTENSOES.md).
+Mostra o que uma extensão do leve pode trazer: um comando, uma tela com componente próprio (`tela.sh` e `tema.css`), uma linguagem e uma skill. O contrato completo está em [EXTENSOES.md](../../EXTENSOES.md).
 
 Para experimentar:
 

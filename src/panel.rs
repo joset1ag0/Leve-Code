@@ -440,6 +440,7 @@ impl App {
         let mut cursor = None;
         match &mode {
             Mode::Form(form) => cursor = self.draw_form(f, form),
+            Mode::Screen(s) => cursor = self.draw_screen(f, s),
             Mode::Help => {
                 let area = centered(f.area(), 76, 38);
                 self.panel_rect = area;
@@ -658,7 +659,7 @@ impl App {
                 };
                 (panel, *sel)
             }
-            Mode::Normal | Mode::Leader | Mode::Scroll | Mode::Help | Mode::Form(_) => (
+            Mode::Normal | Mode::Leader | Mode::Scroll | Mode::Help | Mode::Form(_) | Mode::Screen(_) => (
                 Panel { title: String::new(), hint: String::new(), empty: String::new(), rows: Vec::new(), buttons: Vec::new() },
                 0,
             ),
