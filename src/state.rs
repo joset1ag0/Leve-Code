@@ -16,6 +16,9 @@ pub enum TabState {
         history: Vec<String>,
         #[serde(default)]
         agent: Option<String>,
+        /// Comando que abre o Claude na aba; vazio é `claude`.
+        #[serde(default)]
+        program: String,
         #[serde(default)]
         cmds: Vec<String>,
         /// Cor da guia: 0 é sem cor.

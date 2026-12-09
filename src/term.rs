@@ -46,6 +46,8 @@ pub struct Term {
     pub env: Vec<(String, String)>,
     /// Agente do Claude Code desta aba.
     pub agent: Option<String>,
+    /// Comando que abre o Claude nesta aba (ex.: `claude-strata`); vazio é `claude`.
+    pub program: String,
     /// Últimos comandos digitados: a memória de trabalho do terminal.
     pub cmds: Vec<String>,
     /// Cor da guia: 0 é sem cor.
@@ -93,6 +95,7 @@ impl Term {
             run: None,
             env: Vec::new(),
             agent: None,
+            program: String::new(),
             cmds: Vec::new(),
             color: 0,
             secrets: None,
@@ -168,7 +171,11 @@ impl Term {
                     .claude_id
                     .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
                     .clone();
-                let mut c = CommandBuilder::new("claude");
+                let mut words = self.program.split_whitespace();
+                let mut c = CommandBuilder::new(words.next().unwrap_or("claude"));
+                for w in words {
+                    c.arg(w);
+                }
                 c.arg(if claude_session_exists(&id) { "--resume" } else { "--session-id" });
                 c.arg(id);
                 match self.agent.as_deref() {

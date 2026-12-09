@@ -264,6 +264,10 @@ struct App {
     home_view: String,
     /// O teclado está no campo de busca.
     home_typing: bool,
+    /// Comando que continua as conversas pela tela inicial; vazio é `claude`.
+    home_cmd: String,
+    /// O teclado está no campo do comando.
+    home_cmd_typing: bool,
     /// Mostrando as conversas arquivadas.
     home_shelf: bool,
     /// Esperando a resposta de uma busca.
@@ -383,6 +387,8 @@ impl App {
             home_trend: Vec::new(),
             home_view: sessions::view_key(false, false, ""),
             home_typing: false,
+            home_cmd: home::load_cmd(),
+            home_cmd_typing: false,
             home_shelf: false,
             home_busy: false,
             home_del: None,
@@ -393,10 +399,11 @@ impl App {
         };
         for t in st.tabs {
             match t {
-                TabState::Term { name, kind, cwd, claude_id, history, agent, cmds, color, secrets } => {
+                TabState::Term { name, kind, cwd, claude_id, history, agent, program, cmds, color, secrets } => {
                     let id = app.id();
                     let mut t = Term::new(id, name, kind, cwd, claude_id, history);
                     t.agent = agent;
+                    t.program = program;
                     t.cmds = cmds;
                     t.color = color;
                     t.secrets = secrets;
@@ -437,6 +444,7 @@ impl App {
                     claude_id: t.claude_id.clone(),
                     history: t.history(),
                     agent: t.agent.clone(),
+                    program: t.program.clone(),
                     cmds: t.cmds.clone(),
                     color: t.color,
                     secrets: t.secrets.clone(),
@@ -957,7 +965,9 @@ impl App {
 
     fn on_paste(&mut self, s: &str) {
         if matches!(self.mode, Mode::Normal) && self.focus == Focus::Main && self.show_home() {
-            if self.home_typing {
+            if self.home_cmd_typing {
+                self.home_cmd.push_str(s.lines().next().unwrap_or(""));
+            } else if self.home_typing {
                 self.home_query.push_str(s.lines().next().unwrap_or(""));
             }
             return;
@@ -1935,10 +1945,12 @@ impl App {
                 format!(" leve {} · Ctrl-A ? ajuda", env!("CARGO_PKG_VERSION"))
             }
             _ if self.show_home() => {
-                if self.home_typing {
+                if self.home_cmd_typing {
+                    " comando que continua as conversas (ex.: claude-strata) · Enter guarda · vazio volta a claude".into()
+                } else if self.home_typing {
                     " Enter busca por palavras · Tab busca com IA · Esc limpa".into()
                 } else {
-                    " ↑↓ escolhe · ←→ troca de aba · Enter abre · / busca · a arquiva · d exclui · Ctrl-A ? ajuda".into()
+                    " ↑↓ escolhe · ←→ troca de aba · Enter abre · / busca · c comando · a arquiva · d exclui · Ctrl-A ? ajuda".into()
                 }
             }
             _ => match self.tabs.get(self.active) {
@@ -1955,7 +1967,10 @@ impl App {
                 Some(Tab::Term(t)) => {
                     // O código serve para continuar a mesma conversa fora do leve.
                     let mut s = match (t.kind, &t.claude_id) {
-                        (Kind::Claude, Some(id)) => format!(" continuar esta conversa: claude --resume {id}"),
+                        (Kind::Claude, Some(id)) => {
+                            let program = if t.program.trim().is_empty() { "claude" } else { t.program.trim() };
+                            format!(" continuar esta conversa: {program} --resume {id}")
+                        }
                         _ => " Ctrl-A ? ajuda".into(),
                     };
                     if let Some((v, g)) = &t.secrets {
