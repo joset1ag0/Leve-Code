@@ -204,6 +204,10 @@ impl Term {
             }
         };
         let mut path = crate::plugins::bin_dirs();
+        #[cfg(unix)]
+        if let Some(shim) = crate::plugins::shim_dir() {
+            path.insert(0, shim);
+        }
         if !path.is_empty() {
             path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
             if let Ok(joined) = std::env::join_paths(path) {

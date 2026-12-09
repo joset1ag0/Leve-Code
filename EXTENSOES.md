@@ -31,7 +31,7 @@ Este documento descreve o **contrato 1**.
 | `contract` | sim | Versão do contrato. Hoje, `1`. |
 | `name` | sim | Nome da extensão. |
 | `description` | não | Uma linha que aparece no painel. |
-| `commands` | não | Comandos que a extensão oferece. Com `"screen": true`, o comando abre uma tela (veja Telas). |
+| `commands` | não | Comandos que a extensão oferece. Com `"screen": true`, o comando abre uma tela (veja Telas). Com `"chat": true`, ganha um botão na barra de abas (veja Comandos). |
 | `langs` | não | Linguagens que a extensão ensina o editor a colorir. |
 
 ## Comandos
@@ -49,6 +49,8 @@ O `run` roda com `sh -c`, numa aba de terminal nova, à vista do usuário, na pa
 Se há um grupo de segredos em uso (o do cofre, marcado com "Usar nas abas"), a aba do comando nasce também com os segredos dele como variáveis de ambiente, como qualquer terminal do leve. É assim que uma extensão recebe um token sem gravá-lo em arquivo. As telas não recebem os segredos.
 
 O comando fala com o usuário pela saída do terminal. O código de saída é o do próprio comando.
+
+Um comando com `"chat": true` ganha também um botão no canto direito da barra de abas, com o nome da extensão, sempre que a aba ativa é um terminal ou uma conversa do Claude. Um clique roda o comando, como em Ctrl-A `k`.
 
 ## Telas
 
@@ -111,7 +113,7 @@ Além do que o `leve.json` declara, a extensão pode trazer, sem declarar nada:
 | Na pasta | O que acontece |
 |---|---|
 | pastas com `SKILL.md` | aparecem na biblioteca de skills |
-| `.claude-plugin/plugin.json` | as abas do Claude Code sobem com `--plugin-dir` apontando para ela |
+| `.claude-plugin/plugin.json` | as abas do Claude Code sobem com `--plugin-dir` apontando para ela; o `claude` digitado num terminal do leve também (Linux e macOS), menos com `-p` |
 | `bin/` na raiz | entra no PATH dos terminais novos |
 
 ## Instalar e publicar
@@ -130,4 +132,4 @@ A variável de ambiente `LEVE_LOJA` troca o repositório do catálogo por outro 
 
 ## O que o contrato 1 não cobre
 
-Uma extensão não cria teclas novas e não roda sozinha: ela só age quando o usuário escolhe um comando. Na tela do leve ela desenha só as telas descritas acima, com os tipos de item listados. Mudanças que quebrem extensões existentes virão num contrato 2, e o leve continuará dizendo qual contrato entende.
+Uma extensão não cria teclas novas e não roda sozinha: ela só age quando o usuário escolhe um comando, na lista ou pelo botão dele. Na tela do leve ela desenha só as telas descritas acima, com os tipos de item listados. Mudanças que quebrem extensões existentes virão num contrato 2, e o leve continuará dizendo qual contrato entende.

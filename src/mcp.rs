@@ -39,7 +39,7 @@ pub fn enabled() -> bool {
     !off_mark().is_some_and(|m| m.exists())
 }
 
-fn exe() -> Option<PathBuf> {
+pub(crate) fn exe() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     // Executável trocado com o leve aberto: o caminho vem com " (deleted)" e não roda.
     if exe.exists() {

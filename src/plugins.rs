@@ -22,6 +22,9 @@ pub struct Command {
     /// A saída do comando descreve uma tela, em vez de ir para um terminal.
     #[serde(default)]
     pub screen: bool,
+    /// O comando ganha um botão na barra de abas, quando a aba ativa é um terminal.
+    #[serde(default)]
+    pub chat: bool,
 }
 
 #[derive(Deserialize)]
@@ -53,12 +56,14 @@ pub struct Plugin {
 }
 
 /// Comando de extensão pronto para rodar.
+#[derive(Clone)]
 pub struct ExtCommand {
     pub ext: String,
     pub dir: PathBuf,
     pub title: String,
     pub run: String,
     pub screen: bool,
+    pub chat: bool,
 }
 
 pub fn dir() -> Option<PathBuf> {
@@ -160,11 +165,58 @@ pub fn commands() -> Vec<ExtCommand> {
     for (dir, kind) in all() {
         if let Kind::Ext(m) = kind {
             for c in m.commands {
-                out.push(ExtCommand { ext: m.name.clone(), dir: dir.clone(), title: c.title, run: c.run, screen: c.screen });
+                out.push(ExtCommand { ext: m.name.clone(), dir: dir.clone(), title: c.title, run: c.run, screen: c.screen, chat: c.chat });
             }
         }
     }
     out
+}
+
+/// Comandos que têm botão na barra de abas.
+pub fn chat_commands() -> Vec<ExtCommand> {
+    commands().into_iter().filter(|c| c.chat).collect()
+}
+
+/// Pasta que vai na frente do PATH dos terminais, com um `claude` que chama `leve claude`:
+/// é assim que o `claude` digitado sobe com os mesmos plugins da aba do Claude.
+#[cfg(unix)]
+pub fn shim_dir() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = crate::state::state_dir()?.join("bin");
+    let exe = crate::mcp::exe()?;
+    let body = format!("#!/bin/sh\nexec '{}' claude \"$@\"\n", exe.to_string_lossy().replace('\'', "'\\''"));
+    let file = dir.join("claude");
+    if std::fs::read_to_string(&file).ok().as_deref() != Some(&body) {
+        std::fs::create_dir_all(&dir).ok()?;
+        std::fs::write(&file, body).ok()?;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).ok()?;
+    }
+    Some(dir)
+}
+
+/// `leve claude ...`: troca-se pelo Claude Code de verdade, com os plugins do leve.
+/// Chamada sem conversa (`-p`) e a que já escolheu os plugins passam como vieram.
+#[cfg(unix)]
+pub fn claude(args: Vec<std::ffi::OsString>) -> ! {
+    use std::os::unix::process::CommandExt;
+    let shim = crate::state::state_dir().map(|d| d.join("bin"));
+    let path: Vec<PathBuf> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .filter(|p| Some(p) != shim.as_ref())
+        .collect();
+    let Some(real) = path.iter().map(|p| p.join("claude")).find(|p| p.is_file()) else {
+        eprintln!("leve: não achei o claude no PATH");
+        std::process::exit(127);
+    };
+    let mut cmd = std::process::Command::new(real);
+    let own = ["-p", "--print", "--plugin-dir", "--bare"];
+    if !args.iter().any(|a| own.iter().any(|o| a == o)) {
+        for d in claude_dirs() {
+            cmd.arg("--plugin-dir").arg(d);
+        }
+    }
+    let err = cmd.args(args).exec();
+    eprintln!("leve: não consegui abrir o claude: {err}");
+    std::process::exit(126);
 }
 
 pub fn list() -> Vec<Plugin> {

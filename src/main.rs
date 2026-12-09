@@ -217,6 +217,9 @@ struct App {
     plus_hit: (u16, u16),
     copy_hit: (u16, u16),
     paste_hit: (u16, u16),
+    /// Comandos de extensão com botão na barra de abas, e onde cada botão foi desenhado.
+    chat: Vec<ExtCommand>,
+    chat_hits: Vec<(u16, u16, usize)>,
     /// Pedido à janela, que é quem alcança a área de transferência: copiar (true) ou colar.
     clip: Option<bool>,
     close_hit: (u16, u16),
@@ -355,6 +358,8 @@ impl App {
             plus_hit: (0, 0),
             copy_hit: (0, 0),
             paste_hit: (0, 0),
+            chat: plugins::chat_commands(),
+            chat_hits: Vec::new(),
             clip: None,
             close_hit: (0, 0),
             side: Rect::default(),
@@ -888,6 +893,9 @@ impl App {
                 self.clip = Some(true);
             } else if left && x >= self.paste_hit.0 && x < self.paste_hit.1 {
                 self.clip = Some(false);
+            } else if let Some(&(_, _, i)) = self.chat_hits.iter().find(|h| left && x >= h.0 && x < h.1) {
+                let c = self.chat[i].clone();
+                self.run_command(&c);
             } else if let Some(&(_, _, i)) = self.tab_hits.iter().find(|h| x >= h.0 && x < h.1) {
                 let close = left && i == self.active && x >= self.close_hit.0 && x < self.close_hit.1;
                 if left || middle {
@@ -1333,6 +1341,7 @@ impl App {
             _ if nav(&k, items.len(), &mut sel) => {}
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.langs = syntax::load();
+                self.chat = plugins::chat_commands();
                 return;
             }
             KeyCode::Char('a') => {
@@ -1341,6 +1350,7 @@ impl App {
             }
             KeyCode::Char('l') => {
                 self.langs = syntax::load();
+                self.chat = plugins::chat_commands();
                 return self.open_store();
             }
             KeyCode::Char('u') | KeyCode::Enter => {
@@ -1503,6 +1513,7 @@ impl App {
                         ready = done.is_ok() && k.code == KeyCode::Enter;
                         self.msg = done.unwrap_or_else(|e| e);
                         self.langs = syntax::load();
+                self.chat = plugins::chat_commands();
                         items = plugins::store();
                     }
                     if ready {
@@ -1874,6 +1885,23 @@ impl App {
             self.copy_hit = (end - 16, end - 8);
             self.paste_hit = (end - 7, end);
         }
+        // Botões das extensões, à esquerda de copiar e colar, só com um terminal à vista.
+        self.chat_hits.clear();
+        let mut right = if self.copy_hit.1 > 0 { end - 17 } else { end };
+        if !self.show_home() && matches!(self.tabs.get(self.active), Some(Tab::Term(_))) {
+            let st = self.button();
+            for i in 0..self.chat.len() {
+                let label = format!(" {} ", self.chat[i].ext);
+                let w = label.chars().count() as u16;
+                if x + 3 + w > right {
+                    break;
+                }
+                f.buffer_mut().set_string(right - w, area.y, &label, st);
+                self.round(Rect::new(right - w, area.y, w, 1), "botao");
+                self.chat_hits.push((right - w, right, i));
+                right -= w + 1;
+            }
+        }
     }
 
     fn draw_tree(&mut self, buf: &mut Buffer, area: Rect) {
@@ -2090,6 +2118,11 @@ fn main() {
         return mcp::serve();
     }
     // `leve acordar` é chamado pelo temporizador do sistema, com o editor fechado.
+    // `leve claude` é o `claude` digitado num terminal do leve (ver `plugins::shim_dir`).
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("claude") {
+        plugins::claude(std::env::args_os().skip(2).collect());
+    }
     #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("acordar") {
         return assist::run();

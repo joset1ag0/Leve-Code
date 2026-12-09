@@ -6,7 +6,8 @@
     {
       "title": "Perguntas do Claude Code",
       "run": "python3 -I \"$LEVE_EXT_DIR/miniagente.py\" painel",
-      "screen": true
+      "screen": true,
+      "chat": true
     }
   ]
 }
