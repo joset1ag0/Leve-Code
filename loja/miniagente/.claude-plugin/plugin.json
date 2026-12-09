@@ -1,0 +1,5 @@
+{
+  "name": "miniagente",
+  "version": "1.0.0",
+  "description": "Encaminha perguntas e pausas da conversa ao miniagente do editor Leve."
+}

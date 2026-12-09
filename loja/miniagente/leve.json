@@ -1,0 +1,12 @@
+{
+  "contract": 1,
+  "name": "miniagente",
+  "description": "Mostra as perguntas do Claude Code, escolhe Sim e retoma a conversa quando ela para.",
+  "commands": [
+    {
+      "title": "Perguntas do Claude Code",
+      "run": "python3 -I \"$LEVE_EXT_DIR/miniagente.py\" painel",
+      "screen": true
+    }
+  ]
+}
