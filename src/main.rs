@@ -264,8 +264,11 @@ struct App {
     home_view: String,
     /// O teclado está no campo de busca.
     home_typing: bool,
-    /// Comando que continua as conversas pela tela inicial; vazio é `claude`.
+    /// Comando que continua cada conversa pela tela inicial; sem comando é `claude`.
+    home_cmds: HashMap<String, String>,
+    /// O que está escrito no campo do comando, e de qual conversa ele é.
     home_cmd: String,
+    home_cmd_id: String,
     /// O teclado está no campo do comando.
     home_cmd_typing: bool,
     /// Mostrando as conversas arquivadas.
@@ -387,7 +390,9 @@ impl App {
             home_trend: Vec::new(),
             home_view: sessions::view_key(false, false, ""),
             home_typing: false,
-            home_cmd: home::load_cmd(),
+            home_cmds: home::load_cmds(),
+            home_cmd: String::new(),
+            home_cmd_id: String::new(),
             home_cmd_typing: false,
             home_shelf: false,
             home_busy: false,
@@ -1946,7 +1951,7 @@ impl App {
             }
             _ if self.show_home() => {
                 if self.home_cmd_typing {
-                    " comando que continua as conversas (ex.: claude-strata) · Enter guarda · vazio volta a claude".into()
+                    " comando que continua esta conversa (ex.: claude-strata) · Enter guarda · vazio volta a claude".into()
                 } else if self.home_typing {
                     " Enter busca por palavras · Tab busca com IA · Esc limpa".into()
                 } else {

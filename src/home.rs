@@ -56,12 +56,13 @@ fn opens_file() -> Option<std::path::PathBuf> {
 }
 
 fn cmd_file() -> Option<std::path::PathBuf> {
-    Some(crate::state::state_dir()?.join("comando-claude"))
+    Some(crate::state::state_dir()?.join("comandos-conversas.tsv"))
 }
 
-/// Comando escolhido na tela inicial para continuar as conversas; vale em todo workspace.
-pub fn load_cmd() -> String {
-    cmd_file().and_then(|f| std::fs::read_to_string(f).ok()).map_or_else(String::new, |s| s.trim().to_owned())
+/// Comando que continua cada conversa (código da conversa → comando); quem não está aqui continua com `claude`.
+pub fn load_cmds() -> std::collections::HashMap<String, String> {
+    let text = cmd_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    text.lines().filter_map(|l| l.split_once('\t')).map(|(id, cmd)| (id.to_owned(), cmd.to_owned())).collect()
 }
 
 /// Anota que a pasta foi aberta agora: é o que conta para os projetos em alta.
@@ -259,37 +260,6 @@ impl App {
             bx += tw + 1;
         }
         y += 2;
-
-        // Comando que continua as conversas: quem usa outro lançador (claude-strata) troca aqui.
-        let label = "continuar com ";
-        let lw = label.chars().count() as u16;
-        buf.set_stringn(x, y, label, w as usize, Style::default().fg(soft));
-        let cw = w.saturating_sub(lw).min(40);
-        let field = Rect::new(x + lw, y, cw, 1);
-        buf.set_style(field, Style::default().bg(if self.home_cmd_typing { card_sel } else { card }));
-        self.round(field, "campo");
-        let room = cw.saturating_sub(3) as usize;
-        if self.home_cmd.is_empty() && !self.home_cmd_typing {
-            buf.set_stringn(x + lw + 1, y, "claude", room, Style::default());
-        } else {
-            let skip = self.home_cmd.chars().count().saturating_sub(room);
-            let shown: String = self.home_cmd.chars().skip(skip).collect();
-            buf.set_string(x + lw + 1, y, &shown, Style::default());
-            if self.home_cmd_typing {
-                let cx = x + lw + 1 + shown.chars().count() as u16;
-                buf.set_string(cx, y, " ", Style::default().add_modifier(Modifier::REVERSED));
-            }
-        }
-        self.home_acts.push((field, 'c'));
-        let text = " trocar o comando ";
-        let tw = text.chars().count() as u16;
-        if lw + cw + 1 + tw <= w {
-            let button = Rect::new(x + lw + cw + 1, y, tw, 1);
-            buf.set_string(button.x, y, text, self.button());
-            self.round(button, "botao");
-            self.home_acts.push((button, 'c'));
-        }
-        y += 2;
         }
 
         let searching = !self.home_query.is_empty() && !self.home_typing;
@@ -340,14 +310,38 @@ impl App {
             let room = inner.saturating_sub(wl + 2) as u16;
             self.heading(buf, (x + 2, y), 1, room, &s.title, Color::Reset);
             let mut meta = tilde(&s.cwd);
+            // Na conversa escolhida o comando aparece no botão, que fica por cima deste texto.
+            let own = self.home_cmds.get(&s.id).cloned();
+            if let (Some(cmd), false) = (&own, selected && w > 50) {
+                meta.push_str("  ·  continua com ");
+                meta.push_str(cmd);
+            }
             if s.busy {
                 meta.push_str("  ·  resumindo…");
             }
             buf.set_stringn(x + 2, y + 1, meta, inner, Style::default().fg(accent));
-            // A conversa escolhida mostra o que dá para fazer com ela.
-            if selected && w > 50 && !trend {
+            // Trocando o comando desta conversa: o campo fica no lugar dos botões dela.
+            if self.home_cmd_typing && self.home_cmd_id == s.id && w > 50 && !trend {
+                let label = "continuar com ";
+                let (lw, cw) = (label.chars().count() as u16, 30);
+                let fx = x + w - 2 - cw;
+                buf.set_string(fx - lw, y + 1, label, Style::default().fg(soft));
+                let field = Rect::new(fx, y + 1, cw, 1);
+                buf.set_style(field, Style::default().bg(card));
+                self.round(field, "campo");
+                let room = cw.saturating_sub(3) as usize;
+                let skip = self.home_cmd.chars().count().saturating_sub(room);
+                let text: String = self.home_cmd.chars().skip(skip).collect();
+                buf.set_string(fx + 1, y + 1, &text, Style::default());
+                let cx = fx + 1 + text.chars().count() as u16;
+                buf.set_string(cx, y + 1, " ", Style::default().add_modifier(Modifier::REVERSED));
+                self.home_acts.push((field, 'C'));
+            } else if selected && w > 50 && !trend {
+                // A conversa escolhida mostra o que dá para fazer com ela.
                 let ask = self.home_del.as_deref() == Some(s.id.as_str());
+                let cmd = own.map_or_else(|| " trocar comando ".to_owned(), |c| format!(" comando: {c} "));
                 let acts = [
+                    ('c', cmd.as_str()),
                     ('a', if self.home_shelf { " desarquivar " } else { " arquivar " }),
                     ('d', if ask { " excluir mesmo? " } else { " excluir " }),
                 ];
@@ -394,7 +388,11 @@ impl App {
         }
         match act {
             '/' => self.home_typing = true,
-            'c' => (self.home_typing, self.home_cmd_typing) = (false, true),
+            'c' => {
+                let Some((id, _)) = picked else { return };
+                self.home_cmd = self.home_cmds.get(&id).cloned().unwrap_or_default();
+                (self.home_cmd_id, self.home_typing, self.home_cmd_typing) = (id, false, true);
+            }
             '\n' | 'i' => {
                 self.home_typing = false;
                 let q = self.home_query.trim().to_owned();
@@ -439,16 +437,22 @@ impl App {
         }
     }
 
-    /// Sai do campo do comando e guarda o que ficou escrito, para valer em todo workspace.
+    /// Sai do campo do comando e guarda o que ficou escrito, para aquela conversa.
     fn keep_cmd(&mut self) {
         self.home_cmd_typing = false;
-        self.home_cmd = self.home_cmd.trim().to_owned();
+        let cmd = self.home_cmd.trim().to_owned();
+        if cmd.is_empty() {
+            self.home_cmds.remove(&self.home_cmd_id);
+        } else {
+            self.home_cmds.insert(self.home_cmd_id.clone(), cmd.clone());
+        }
+        let text: String = self.home_cmds.iter().map(|(id, cmd)| format!("{id}\t{cmd}\n")).collect();
         let saved = cmd_file().ok_or_else(|| "sem pasta de usuário".to_owned()).and_then(|f| {
-            std::fs::create_dir_all(f.parent().unwrap()).and_then(|()| std::fs::write(f, &self.home_cmd)).map_err(|e| e.to_string())
+            std::fs::create_dir_all(f.parent().unwrap()).and_then(|()| std::fs::write(f, text)).map_err(|e| e.to_string())
         });
         self.msg = match saved {
-            Ok(()) if self.home_cmd.is_empty() => "as conversas voltam a continuar com: claude".into(),
-            Ok(()) => format!("as conversas continuam com: {}", self.home_cmd),
+            Ok(()) if cmd.is_empty() => "essa conversa volta a continuar com: claude".into(),
+            Ok(()) => format!("essa conversa continua com: {cmd}"),
             Err(e) => format!("não consegui guardar o comando: {e}"),
         };
     }
@@ -505,7 +509,7 @@ impl App {
     pub(crate) fn home_mouse(&mut self, x: u16, y: u16, left: bool, wheel: isize) {
         let inside = |r: &Rect| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height;
         // Clicar fora do campo do comando guarda o que foi escrito nele.
-        if left && self.home_cmd_typing && !self.home_acts.iter().any(|(r, act)| *act == 'c' && inside(r)) {
+        if left && self.home_cmd_typing && !self.home_acts.iter().any(|(r, act)| *act == 'C' && inside(r)) {
             self.keep_cmd();
         }
         if wheel != 0 {
@@ -570,9 +574,10 @@ impl App {
             name.push('…');
         }
         let tid = self.id();
+        let program = self.home_cmds.get(&id).cloned().unwrap_or_default();
         let mut t = Term::new(tid, name, Kind::Claude, self.root.clone(), Some(id), Vec::new());
         t.secrets = self.pick.clone();
-        t.program = self.home_cmd.clone();
+        t.program = program;
         self.push_tab(Tab::Term(t));
     }
 }

@@ -140,7 +140,7 @@ Setas escolhem e Enter (ou um clique) continua a conversa: o leve abre uma aba c
 
 O resumo é feito pelo próprio Claude Code, em segundo plano (`claude -p` com o modelo Haiku, sem ferramentas e sem gravar conversa nova), a partir do fim da conversa. Ele é refeito quando a conversa muda e fica parada por 2 minutos. Só as 8 conversas mais recentes ganham resumo; as outras mostram o último pedido. Cada resumo consome um pouco do seu plano do Claude. Os resumos ficam em `~/.local/state/leve/resumos`.
 
-Quem abre o Claude por outro comando (um lançador próprio, como um `claude-local` que aponta para outro modelo) troca o comando no campo "continuar com", logo abaixo da busca: clique nele ou tecle `c`, escreva o comando e Enter guarda. As conversas passam a continuar com `<comando> --resume <código>`, a aba aberta assim guarda o comando para quando reiniciar, e o campo vazio volta a `claude`. A escolha vale em todos os workspaces e fica em `~/.local/state/leve/comando-claude`.
+Quem abre o Claude por outro comando (um lançador próprio, como um `claude-local` que aponta para outro modelo) troca o comando de cada conversa no cartão dela: escolha a conversa, clique em "trocar comando" (ao lado de "arquivar") ou tecle `c`, escreva o comando e Enter guarda. Essa conversa passa a continuar com `<comando> --resume <código>`, a aba aberta assim guarda o comando para quando reiniciar, e o campo vazio volta a `claude`. As escolhas ficam em `~/.local/state/leve/comandos-conversas.tsv`.
 
 Conversas disparadas por programa (`claude -p`, como as rotinas agendadas) não aparecem.
 
