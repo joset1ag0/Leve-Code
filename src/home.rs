@@ -281,9 +281,13 @@ impl App {
             }
         }
         self.home_acts.push((field, 'c'));
-        let hint = "clique ou tecle c para trocar o comando";
-        if lw + cw + 2 + hint.chars().count() as u16 <= w {
-            buf.set_string(x + lw + cw + 2, y, hint, Style::default().fg(soft));
+        let text = " trocar o comando ";
+        let tw = text.chars().count() as u16;
+        if lw + cw + 1 + tw <= w {
+            let button = Rect::new(x + lw + cw + 1, y, tw, 1);
+            buf.set_string(button.x, y, text, self.button());
+            self.round(button, "botao");
+            self.home_acts.push((button, 'c'));
         }
         y += 2;
         }
