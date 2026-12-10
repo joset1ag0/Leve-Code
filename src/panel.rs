@@ -52,7 +52,11 @@ impl Form {
                 "Enter com o campo vazio repete a última busca.",
                 vec![("Texto", false)],
             ),
-            Prompt::NewSkill => ("Nova skill".into(), name_rule, vec![("Nome", false)]),
+            Prompt::NewSkill => (
+                "Nova skill".into(),
+                "Nome e categoria só com minúsculas, números e hífen. A categoria é opcional.",
+                vec![("Nome", false), ("Categoria", false)],
+            ),
             Prompt::NewAgent => ("Novo agente".into(), name_rule, vec![("Nome", false)]),
             Prompt::NewRoutine => ("Nova rotina".into(), name_rule, vec![("Nome", false)]),
             Prompt::AddPlugin => (
@@ -422,7 +426,7 @@ impl App {
                     .and_then(|()| std::fs::File::create_new(&path).map(|_| path))
                     .map_err(|e| format!("não criei: {e}"))
             }
-            Prompt::NewSkill => skills::create(first.trim()),
+            Prompt::NewSkill => skills::create(first.trim(), v.get(1).map_or("", |c| c.trim())),
             Prompt::NewAgent => auto::create_agent(&self.root, first.trim()),
             Prompt::NewRoutine => auto::create_routine(&self.root, first.trim()),
         };
@@ -474,12 +478,13 @@ impl App {
                             Status::Off => "○",
                             Status::Global => "∞",
                         };
-                        (format!("{mark} {}", s.name), s.desc.clone(), s.status == Status::Global)
+                        let category = if s.category.is_empty() { String::new() } else { format!("{}/", s.category) };
+                        (format!("{mark} {category}{}", s.name), s.desc.clone(), s.status == Status::Global)
                     })
                     .collect();
                 let panel = Panel {
                     title: "Biblioteca de skills".into(),
-                    hint: "● ligada neste projeto   ○ desligada   ∞ vale em todo projeto".into(),
+                    hint: "● ligada neste projeto   ○ desligada   ∞ vale em todo projeto   categoria/nome".into(),
                     empty: format!("Nenhuma skill ainda.\nCrie a primeira com o botão Nova; ela fica em {dir}."),
                     rows,
                     buttons: vec![("Ligar ou desligar", ENTER), ("Ver", key('v')), ("Nova", key('n')), close],

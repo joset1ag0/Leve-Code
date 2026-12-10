@@ -217,6 +217,9 @@ struct App {
     plus_hit: (u16, u16),
     copy_hit: (u16, u16),
     paste_hit: (u16, u16),
+    /// Comandos de extensão com botão na barra de abas, e onde cada botão foi desenhado.
+    chat: Vec<ExtCommand>,
+    chat_hits: Vec<(u16, u16, usize)>,
     /// Pedido à janela, que é quem alcança a área de transferência: copiar (true) ou colar.
     clip: Option<bool>,
     close_hit: (u16, u16),
@@ -264,6 +267,13 @@ struct App {
     home_view: String,
     /// O teclado está no campo de busca.
     home_typing: bool,
+    /// Comando que continua cada conversa pela tela inicial; sem comando é `claude`.
+    home_cmds: HashMap<String, String>,
+    /// O que está escrito no campo do comando, e de qual conversa ele é.
+    home_cmd: String,
+    home_cmd_id: String,
+    /// O teclado está no campo do comando.
+    home_cmd_typing: bool,
     /// Mostrando as conversas arquivadas.
     home_shelf: bool,
     /// Esperando a resposta de uma busca.
@@ -348,6 +358,8 @@ impl App {
             plus_hit: (0, 0),
             copy_hit: (0, 0),
             paste_hit: (0, 0),
+            chat: plugins::chat_commands(),
+            chat_hits: Vec::new(),
             clip: None,
             close_hit: (0, 0),
             side: Rect::default(),
@@ -383,6 +395,10 @@ impl App {
             home_trend: Vec::new(),
             home_view: sessions::view_key(false, false, ""),
             home_typing: false,
+            home_cmds: home::load_cmds(),
+            home_cmd: String::new(),
+            home_cmd_id: String::new(),
+            home_cmd_typing: false,
             home_shelf: false,
             home_busy: false,
             home_del: None,
@@ -393,10 +409,11 @@ impl App {
         };
         for t in st.tabs {
             match t {
-                TabState::Term { name, kind, cwd, claude_id, history, agent, cmds, color, secrets } => {
+                TabState::Term { name, kind, cwd, claude_id, history, agent, program, cmds, color, secrets } => {
                     let id = app.id();
                     let mut t = Term::new(id, name, kind, cwd, claude_id, history);
                     t.agent = agent;
+                    t.program = program;
                     t.cmds = cmds;
                     t.color = color;
                     t.secrets = secrets;
@@ -437,6 +454,7 @@ impl App {
                     claude_id: t.claude_id.clone(),
                     history: t.history(),
                     agent: t.agent.clone(),
+                    program: t.program.clone(),
                     cmds: t.cmds.clone(),
                     color: t.color,
                     secrets: t.secrets.clone(),
@@ -875,6 +893,9 @@ impl App {
                 self.clip = Some(true);
             } else if left && x >= self.paste_hit.0 && x < self.paste_hit.1 {
                 self.clip = Some(false);
+            } else if let Some(&(_, _, i)) = self.chat_hits.iter().find(|h| left && x >= h.0 && x < h.1) {
+                let c = self.chat[i].clone();
+                self.run_command(&c);
             } else if let Some(&(_, _, i)) = self.tab_hits.iter().find(|h| x >= h.0 && x < h.1) {
                 let close = left && i == self.active && x >= self.close_hit.0 && x < self.close_hit.1;
                 if left || middle {
@@ -957,7 +978,9 @@ impl App {
 
     fn on_paste(&mut self, s: &str) {
         if matches!(self.mode, Mode::Normal) && self.focus == Focus::Main && self.show_home() {
-            if self.home_typing {
+            if self.home_cmd_typing {
+                self.home_cmd.push_str(s.lines().next().unwrap_or(""));
+            } else if self.home_typing {
                 self.home_query.push_str(s.lines().next().unwrap_or(""));
             }
             return;
@@ -1318,6 +1341,7 @@ impl App {
             _ if nav(&k, items.len(), &mut sel) => {}
             KeyCode::Esc | KeyCode::Char('q') => {
                 self.langs = syntax::load();
+                self.chat = plugins::chat_commands();
                 return;
             }
             KeyCode::Char('a') => {
@@ -1326,6 +1350,7 @@ impl App {
             }
             KeyCode::Char('l') => {
                 self.langs = syntax::load();
+                self.chat = plugins::chat_commands();
                 return self.open_store();
             }
             KeyCode::Char('u') | KeyCode::Enter => {
@@ -1488,6 +1513,7 @@ impl App {
                         ready = done.is_ok() && k.code == KeyCode::Enter;
                         self.msg = done.unwrap_or_else(|e| e);
                         self.langs = syntax::load();
+                self.chat = plugins::chat_commands();
                         items = plugins::store();
                     }
                     if ready {
@@ -1859,6 +1885,23 @@ impl App {
             self.copy_hit = (end - 16, end - 8);
             self.paste_hit = (end - 7, end);
         }
+        // Botões das extensões, à esquerda de copiar e colar, só com um terminal à vista.
+        self.chat_hits.clear();
+        let mut right = if self.copy_hit.1 > 0 { end - 17 } else { end };
+        if !self.show_home() && matches!(self.tabs.get(self.active), Some(Tab::Term(_))) {
+            let st = self.button();
+            for i in 0..self.chat.len() {
+                let label = format!(" {} ", self.chat[i].ext);
+                let w = label.chars().count() as u16;
+                if x + 3 + w > right {
+                    break;
+                }
+                f.buffer_mut().set_string(right - w, area.y, &label, st);
+                self.round(Rect::new(right - w, area.y, w, 1), "botao");
+                self.chat_hits.push((right - w, right, i));
+                right -= w + 1;
+            }
+        }
     }
 
     fn draw_tree(&mut self, buf: &mut Buffer, area: Rect) {
@@ -1935,10 +1978,12 @@ impl App {
                 format!(" leve {} · Ctrl-A ? ajuda", env!("CARGO_PKG_VERSION"))
             }
             _ if self.show_home() => {
-                if self.home_typing {
+                if self.home_cmd_typing {
+                    " comando que continua esta conversa (ex.: claude-strata) · Enter guarda · vazio volta a claude".into()
+                } else if self.home_typing {
                     " Enter busca por palavras · Tab busca com IA · Esc limpa".into()
                 } else {
-                    " ↑↓ escolhe · ←→ troca de aba · Enter abre · / busca · a arquiva · d exclui · Ctrl-A ? ajuda".into()
+                    " ↑↓ escolhe · ←→ troca de aba · Enter abre · / busca · c comando · a arquiva · d exclui · Ctrl-A ? ajuda".into()
                 }
             }
             _ => match self.tabs.get(self.active) {
@@ -1955,7 +2000,10 @@ impl App {
                 Some(Tab::Term(t)) => {
                     // O código serve para continuar a mesma conversa fora do leve.
                     let mut s = match (t.kind, &t.claude_id) {
-                        (Kind::Claude, Some(id)) => format!(" continuar esta conversa: claude --resume {id}"),
+                        (Kind::Claude, Some(id)) => {
+                            let program = if t.program.trim().is_empty() { "claude" } else { t.program.trim() };
+                            format!(" continuar esta conversa: {program} --resume {id}")
+                        }
                         _ => " Ctrl-A ? ajuda".into(),
                     };
                     if let Some((v, g)) = &t.secrets {
@@ -2070,6 +2118,11 @@ fn main() {
         return mcp::serve();
     }
     // `leve acordar` é chamado pelo temporizador do sistema, com o editor fechado.
+    // `leve claude` é o `claude` digitado num terminal do leve (ver `plugins::shim_dir`).
+    #[cfg(unix)]
+    if std::env::args().nth(1).as_deref() == Some("claude") {
+        plugins::claude(std::env::args_os().skip(2).collect());
+    }
     #[cfg(unix)]
     if std::env::args().nth(1).as_deref() == Some("acordar") {
         return assist::run();

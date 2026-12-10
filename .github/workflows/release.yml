@@ -1,7 +1,7 @@
 name: release
 
 # Publica a release quando a versão do Cargo.toml muda no main:
-# compila os dois binários que o install.sh baixa e cria a tag vX.Y.Z.
+# compila os binários que os instaladores baixam e cria a tag vX.Y.Z.
 on:
   push:
     branches: [main]
@@ -11,10 +11,13 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  versao:
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      version: ${{ steps.versao.outputs.version }}
+      nova: ${{ steps.versao.outputs.nova }}
     steps:
       - uses: actions/checkout@v5
 
@@ -30,24 +33,78 @@ jobs:
             echo "nova=true" >> "$GITHUB_OUTPUT"
           fi
 
+  linux:
+    needs: versao
+    if: needs.versao.outputs.nova == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
       # Compilado num sistema antigo para exigir só a glibc 2.31.
       - name: Binário com janela
-        if: steps.versao.outputs.nova == 'true'
         run: |
           docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/tmp/cargo \
             -v "$PWD":/src -w /src rust:1-slim-bullseye \
             cargo build --release --locked --target-dir target/antigo
-          cp target/antigo/release/leve leve-x86_64-linux
+          mkdir saida
+          cp target/antigo/release/leve saida/leve-x86_64-linux
 
       - name: Binário só de terminal
-        if: steps.versao.outputs.nova == 'true'
         run: |
           rustup target add x86_64-unknown-linux-musl
           cargo build --release --locked --no-default-features --target x86_64-unknown-linux-musl
-          cp target/x86_64-unknown-linux-musl/release/leve leve-x86_64-linux-terminal
+          cp target/x86_64-unknown-linux-musl/release/leve saida/leve-x86_64-linux-terminal
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: saida/*
+
+  outros:
+    needs: versao
+    if: needs.versao.outputs.nova == 'true'
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            arquivo: leve-aarch64-macos
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            arquivo: leve-x86_64-macos
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            arquivo: leve-x86_64-windows.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Compilar
+        shell: bash
+        run: |
+          rustup target add ${{ matrix.target }}
+          cargo build --release --locked --target ${{ matrix.target }}
+          mkdir saida
+          cp target/${{ matrix.target }}/release/leve* saida/${{ matrix.arquivo }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.arquivo }}
+          path: saida/*
+
+  publicar:
+    needs: [versao, linux, outros]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: saida
+          merge-multiple: true
 
       - name: Publicar
-        if: steps.versao.outputs.nova == 'true'
         run: |
-          gh release create "v${{ steps.versao.outputs.version }}" leve-x86_64-linux leve-x86_64-linux-terminal \
-            --target "$GITHUB_SHA" --title "leve ${{ steps.versao.outputs.version }}" --generate-notes
+          ls -l saida
+          gh release create "v${{ needs.versao.outputs.version }}" saida/* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "leve ${{ needs.versao.outputs.version }}" --generate-notes

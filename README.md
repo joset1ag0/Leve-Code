@@ -39,11 +39,21 @@ Um binário único de menos de 6 MB, com janela própria, que junta árvore de p
 
 ## Instalar
 
+Linux e macOS, no terminal:
+
 ```bash
 curl -fsSL https://raw.githubusercontent.com/joset1ag0/Leve-Code/main/install.sh | sh
 ```
 
-Em Linux x86_64 o instalador baixa o binário pronto para `~/.local/bin/leve` (precisa de glibc 2.31 ou mais nova, ou seja, Ubuntu 20.04, Debian 11 e posteriores). Em outros sistemas ele compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado. No Linux ele também põe o ícone no menu de aplicativos e na área de trabalho.
+Windows, no PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/joset1ag0/Leve-Code/main/install.ps1 | iex
+```
+
+O instalador baixa o binário pronto: em Linux x86_64 e no macOS (Apple Silicon ou Intel) para `~/.local/bin/leve`; no Windows x86_64 para `%LOCALAPPDATA%\leve\leve.exe`, e acrescenta essa pasta ao PATH do usuário. No Linux o binário precisa de glibc 2.31 ou mais nova (Ubuntu 20.04, Debian 11 e posteriores), e o instalador também põe o ícone no menu de aplicativos e na área de trabalho. Em outros sistemas o `install.sh` compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado.
+
+No macOS e no Windows o leve compila, mas ainda não foi usado de verdade (veja [Limites](#limites)).
 
 ### Compilar à mão
 
@@ -130,6 +140,8 @@ Setas escolhem e Enter (ou um clique) continua a conversa: o leve abre uma aba c
 
 O resumo é feito pelo próprio Claude Code, em segundo plano (`claude -p` com o modelo Haiku, sem ferramentas e sem gravar conversa nova), a partir do fim da conversa. Ele é refeito quando a conversa muda e fica parada por 2 minutos. Só as 8 conversas mais recentes ganham resumo; as outras mostram o último pedido. Cada resumo consome um pouco do seu plano do Claude. Os resumos ficam em `~/.local/state/leve/resumos`.
 
+Quem abre o Claude por outro comando (um lançador próprio, como um `claude-local` que aponta para outro modelo) troca o comando de cada conversa no cartão dela: escolha a conversa, clique em "trocar comando" (ao lado de "arquivar") ou tecle `c`, escreva o comando e Enter guarda. Essa conversa passa a continuar com `<comando> --resume <código>`, a aba aberta assim guarda o comando para quando reiniciar, e o campo vazio volta a `claude`. As escolhas ficam em `~/.local/state/leve/comandos-conversas.tsv`.
+
 Conversas disparadas por programa (`claude -p`, como as rotinas agendadas) não aparecem.
 
 ### Aparência (temas)
@@ -196,6 +208,10 @@ Cada aba do Claude Code aberta pelo leve sobe com um servidor MCP do próprio le
 | `cofre_rodar` | roda um comando com os segredos de um grupo no ambiente e devolve a saída sem os valores |
 | `cofre_usar_grupo` | escolhe o grupo que as abas novas recebem |
 | `loja_instalar` | instala uma extensão da loja, ou um repositório do GitHub |
+| `skills_listar` | lista a biblioteca de skills: nome, categoria, descrição e estado no projeto |
+| `skill_ler` | devolve o `SKILL.md` de uma skill |
+| `skill_gravar` | cria uma skill na biblioteca, numa categoria se for dada; só troca uma que já existe se for pedido |
+| `skill_ligar` | liga ou desliga no projeto uma skill, ou todas as de uma categoria |
 | `projeto_buscar` | procura nos arquivos do projeto e devolve os mais relevantes, com as linhas que batem |
 | `extensao_rodar` | roda um comando de uma extensão instalada (salvar um link, por exemplo) e devolve a saída |
 
@@ -307,7 +323,7 @@ Rotina agendada roda o Claude sem conversa (`claude -p`): ele responde e termina
 
 ## Skills
 
-Uma skill é uma pasta com um arquivo `SKILL.md`, no formato do Claude Code.
+Uma skill é uma pasta com um arquivo `SKILL.md` (nome e descrição no cabeçalho, instruções no corpo), o formato comum que o Claude Code e outros agentes leem.
 
 O painel (Ctrl-A `s`) lista as skills de três lugares:
 
@@ -316,6 +332,12 @@ O painel (Ctrl-A `s`) lista as skills de três lugares:
 - os plugins instalados.
 
 Espaço liga ou desliga a skill no projeto atual, criando ou removendo um link em `<projeto>/.claude/skills/<nome>`. Skills que já estão em `~/.claude/skills` aparecem marcadas com ∞, porque valem em todo projeto.
+
+### Categorias
+
+Na biblioteca do leve uma skill pode ficar dentro de uma pasta de categoria: `~/.config/leve/skills/<categoria>/<skill>/SKILL.md`. O formulário de skill nova pede o nome e, se quiser, a categoria; o painel mostra `categoria/nome`. A categoria é só a pasta: o `SKILL.md` não muda, e a skill continua servindo a qualquer agente. O nome da skill é único na biblioteca, em qualquer categoria, porque é ele que vira o link no projeto. Para mudar uma skill de categoria, mova a pasta dela.
+
+Pelo MCP interno um agente faz o mesmo que o painel: `skills_listar`, `skill_ler`, `skill_gravar` (cria já com descrição e instruções) e `skill_ligar`, que também liga de uma vez todas as skills de uma categoria. Essas quatro funcionam sem o editor aberto (`leve mcp` com `LEVE_ROOT` apontando para o projeto), porque só mexem em arquivos.
 
 ## Plugins e extensões
 
@@ -347,9 +369,11 @@ O botão "Instalar e usar" (Enter, ou dois cliques na extensão) instala a exten
 |---|---|
 | [`links`](loja/links) | guarda links para ver depois: salvar, listar e abrir, pelo painel de comandos ou por `leve-link` no terminal |
 | [`memoria`](loja/memoria) | memória do projeto: anotações em `.leve/memoria.md` que você e o Claude leem e escrevem com `leve-memoria` (escrita em Rust) |
+| [`miniagente`](loja/miniagente) | reúne perguntas do Claude Code, escolhe Sim quando disponível e envia `continue` uma vez ao fim do turno |
+| [`openworker`](loja/openworker) | agente de código numa aba de terminal, por API (OpenWorker), para quem não usa o Claude Code; recebe as ferramentas do MCP do leve |
 | [`slack`](loja/slack) | lê as mensagens do Slack: conversas em que você está e as últimas de cada uma, com `leve-slack`; o token fica no cofre |
 
-Cada uma traz uma skill que ensina o Claude a usá-la; ligue em Ctrl-A `s`.
+As extensões de links, memória e Slack trazem skills que podem ser ligadas em Ctrl-A `s`.
 
 ## Limites
 
@@ -359,7 +383,7 @@ Cada uma traz uma skill que ensina o Claude a usá-la; ligue em Ctrl-A `s`.
 - As cores vêm de regras simples (comentário, texto, número, palavra-chave); não é uma análise completa da linguagem.
 - Arquivos de texto acima de 5 MB e binários que não são imagem não abrem; arquivo que não é UTF-8 abre somente para leitura.
 - Rotinas agendadas só rodam com o leve aberto.
-- Só foi testado em Linux x86_64. As bibliotecas usadas existem para macOS e Windows, mas ninguém rodou lá ainda.
+- Só foi usado de verdade em Linux x86_64. Para macOS e Windows há binário pronto, compilado a cada versão, mas ninguém usou lá ainda. No Windows ficam de fora o MCP interno, o assistente, a busca no projeto e o acesso de outros agentes.
 - Ligar skill por link não funciona no Windows.
 - A pasta em que o terminal estava só é lembrada no Linux; em outros sistemas ele volta na pasta em que foi aberto.
 
