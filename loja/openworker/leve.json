@@ -1,0 +1,16 @@
+{
+  "contract": 1,
+  "name": "openworker",
+  "description": "Agente de código que roda por API (OpenWorker), numa aba de terminal, sem depender do Claude Code",
+  "commands": [
+    {
+      "title": "OpenWorker: agente de código (API)",
+      "run": "node \"$LEVE_EXT_DIR/agente.mjs\"",
+      "chat": true
+    },
+    {
+      "title": "OpenWorker: agente com modelo local",
+      "run": "ANTHROPIC_API_KEY= ANTHROPIC_BASE_URL=\"${OPENWORKER_LOCAL_URL:-http://127.0.0.1:8080/v1}\" node \"$LEVE_EXT_DIR/agente.mjs\""
+    }
+  ]
+}

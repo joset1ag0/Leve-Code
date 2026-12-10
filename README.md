@@ -370,6 +370,7 @@ O botão "Instalar e usar" (Enter, ou dois cliques na extensão) instala a exten
 | [`links`](loja/links) | guarda links para ver depois: salvar, listar e abrir, pelo painel de comandos ou por `leve-link` no terminal |
 | [`memoria`](loja/memoria) | memória do projeto: anotações em `.leve/memoria.md` que você e o Claude leem e escrevem com `leve-memoria` (escrita em Rust) |
 | [`miniagente`](loja/miniagente) | reúne perguntas do Claude Code, escolhe Sim quando disponível e envia `continue` uma vez ao fim do turno |
+| [`openworker`](loja/openworker) | agente de código numa aba de terminal, por API (OpenWorker), para quem não usa o Claude Code; recebe as ferramentas do MCP do leve |
 | [`slack`](loja/slack) | lê as mensagens do Slack: conversas em que você está e as últimas de cada uma, com `leve-slack`; o token fica no cofre |
 
 As extensões de links, memória e Slack trazem skills que podem ser ligadas em Ctrl-A `s`.
