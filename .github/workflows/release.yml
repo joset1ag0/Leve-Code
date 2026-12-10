@@ -6,6 +6,7 @@ on:
   push:
     branches: [main]
     paths: [Cargo.toml]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -85,7 +86,7 @@ jobs:
           rustup target add ${{ matrix.target }}
           cargo build --release --locked --target ${{ matrix.target }}
           mkdir saida
-          cp target/${{ matrix.target }}/release/leve* saida/${{ matrix.arquivo }}
+          cp target/${{ matrix.target }}/release/leve${{ runner.os == 'Windows' && '.exe' || '' }} saida/${{ matrix.arquivo }}
 
       - uses: actions/upload-artifact@v7
         with:
