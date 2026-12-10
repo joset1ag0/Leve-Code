@@ -5,12 +5,16 @@
   "commands": [
     {
       "title": "OpenWorker: agente de código (API)",
-      "run": "node \"$LEVE_EXT_DIR/agente.mjs\"",
+      "run": "node --no-warnings \"$LEVE_EXT_DIR/agente.mjs\"",
       "chat": true
     },
     {
       "title": "OpenWorker: agente com modelo local",
-      "run": "ANTHROPIC_API_KEY= ANTHROPIC_BASE_URL=\"${OPENWORKER_LOCAL_URL:-http://127.0.0.1:8080/v1}\" node \"$LEVE_EXT_DIR/agente.mjs\""
+      "run": "OPENWORKER_LOCAL_URL=\"${OPENWORKER_LOCAL_URL:-http://127.0.0.1:8080/v1}\" node --no-warnings \"$LEVE_EXT_DIR/agente.mjs\""
+    },
+    {
+      "title": "OpenWorker: ver uso de tokens",
+      "run": "node --no-warnings \"$LEVE_EXT_DIR/uso.mjs\""
     }
   ]
 }

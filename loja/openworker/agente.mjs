@@ -234,6 +234,11 @@ async function turn(session, text) {
         wrote = true;
       } else if (summary.type === 'reasoning_delta') {
         process.stdout.write(dim(summary.text));
+      } else if (summary.type === 'model_usage') {
+        record?.({
+          project: root, session: session.reference().session_id, provider: localUrl ? 'local' : 'anthropic', model,
+          input: summary.inputTokens, output: summary.outputTokens, cached: summary.cachedInputTokens,
+        });
       } else if (summary.type === 'tool_started') {
         console.log(dim(`\n→ ${summary.tool} ${show(summary.arguments ?? '')}`));
       } else if (summary.type === 'model_attempt_finished' && summary.status === 'failed') {
@@ -258,18 +263,14 @@ async function turn(session, text) {
 }
 
 if (Number(process.versions.node.split('.')[0]) < 20) fail('O agente precisa do Node.js 20 ou mais novo.');
-// Servidor local (ANTHROPIC_BASE_URL, terminando em /v1): o motor exige uma chave de
-// 8 letras ou mais, então sem chave, ou com uma curta, vai uma de enfeite; sem
-// OPENWORKER_MODEL, o modelo é o que o servidor estiver servindo.
-if (process.env.ANTHROPIC_BASE_URL) {
-  if ((process.env[KEY] || '').length < 8) process.env[KEY] = 'sem-chave-local';
-  if (!process.env.OPENWORKER_MODEL) {
-    const url = `${process.env.ANTHROPIC_BASE_URL.replace(/\/+$/, '')}/models`;
-    const list = await fetch(url).then((r) => r.json()).catch(() => null);
-    model = list?.data?.[0]?.id || fail(`O servidor local não respondeu em ${url}. Suba o modelo e rode de novo.`);
-  }
+// Modelo local (OPENWORKER_LOCAL_URL, terminando em /v1): fala Chat Completions, sem
+// chave; sem OPENWORKER_MODEL, o modelo é o que o servidor estiver servindo.
+const localUrl = process.env.OPENWORKER_LOCAL_URL?.replace(/\/+$/, '');
+if (localUrl && !process.env.OPENWORKER_MODEL) {
+  const list = await fetch(`${localUrl}/models`).then((r) => r.json()).catch(() => null);
+  model = list?.data?.[0]?.id || fail(`O servidor local não respondeu em ${localUrl}/models. Suba o modelo e rode de novo.`);
 }
-if (!process.env[KEY]) {
+if (!localUrl && !process.env[KEY]) {
   fail(`Falta a variável ${KEY}. Guarde a chave no cofre do leve (Ctrl-A l), marque o grupo com "Usar nas abas" e rode o comando de novo.`);
 }
 
@@ -304,13 +305,16 @@ const harness = await Harness.start({
 });
 let running = false;
 let session;
+// Uso de tokens de cada chamada, num SQLite (precisa do Node 22.5 ou mais novo).
+const record = await import('./uso.mjs').then((m) => m.recorder()).catch(() => null);
+if (!record) console.log(dim('Sem registro de uso: o SQLite do Node não está disponível nesta versão.'));
 rl.on('SIGINT', () => {
   if (running) session.cancel().catch(() => {});
   else rl.close();
 });
 // O endereço de um provedor não muda depois de gravado: outro endereço, outro nome.
-const baseUrl = process.env.ANTHROPIC_BASE_URL;
-const provider = baseUrl ? `Anthropic-${createHash('sha256').update(baseUrl).digest('hex').slice(0, 8)}` : 'Anthropic';
+const baseUrl = localUrl || process.env.ANTHROPIC_BASE_URL;
+const provider = baseUrl ? `${localUrl ? 'Local' : 'Anthropic'}-${createHash('sha256').update(baseUrl).digest('hex').slice(0, 8)}` : 'Anthropic';
 // A última conversa do projeto, para continuar na abertura seguinte.
 const savedFile = join(stateDir, 'conversa.json');
 const saved = existsSync(savedFile) ? JSON.parse(readFileSync(savedFile, 'utf8')) : null;
@@ -332,9 +336,9 @@ async function open(fresh) {
 try {
   await harness.setModelProvider({
     name: provider,
-    api: 'anthropic',
+    api: localUrl ? 'chat-completions' : 'anthropic',
     ...(baseUrl ? { baseUrl } : {}),
-    credentials: { apiKeyEnv: KEY, storage: 'memory' },
+    ...(localUrl ? {} : { credentials: { apiKeyEnv: KEY, storage: 'memory' } }),
   });
   session = await open(false);
 

@@ -37,7 +37,11 @@ A extensão usa a API da Anthropic, com a chave lida da variável `ANTHROPIC_API
 
 ### Modelo local, sem chave
 
-O comando **OpenWorker: agente com modelo local** usa um servidor nesta máquina que fale o formato da Anthropic (`/v1/messages`), como o llama.cpp. Não precisa de chave nem de cofre: ele chama `http://127.0.0.1:8080/v1` e usa o modelo que o servidor estiver servindo. Outro endereço vai em `OPENWORKER_LOCAL_URL`, terminando em `/v1` (diferente do Claude Code, que quer o endereço sem o `/v1`). Não guarde `ANTHROPIC_BASE_URL` num grupo em uso nas abas: as abas do Claude Code também leem essa variável.
+O comando **OpenWorker: agente com modelo local** usa um servidor nesta máquina que fale Chat Completions (`/v1/chat/completions`), como llama.cpp, vLLM ou Ollama. Não precisa de chave nem de cofre: ele chama `http://127.0.0.1:8080/v1` e usa o modelo que o servidor estiver servindo. Outro endereço vai em `OPENWORKER_LOCAL_URL`, terminando em `/v1`; outro modelo, em `OPENWORKER_MODEL`.
+
+## Uso de tokens
+
+Cada chamada ao modelo fica registrada num SQLite, `~/.local/share/leve/openworker/uso.db`, tabela `usage`: data, projeto, conversa, provedor, modelo, tokens de entrada, de saída e de entrada em cache. Os números são os que o provedor informa; chamada sem número informado não é registrada. O comando **OpenWorker: ver uso de tokens** mostra os totais por dia, projeto e modelo. Precisa do Node 22.5 ou mais novo; em versão anterior o agente roda sem registrar.
 
 ## O que ela baixa e grava
 
