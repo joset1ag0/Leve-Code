@@ -208,6 +208,10 @@ Cada aba do Claude Code aberta pelo leve sobe com um servidor MCP do próprio le
 | `cofre_rodar` | roda um comando com os segredos de um grupo no ambiente e devolve a saída sem os valores |
 | `cofre_usar_grupo` | escolhe o grupo que as abas novas recebem |
 | `loja_instalar` | instala uma extensão da loja, ou um repositório do GitHub |
+| `skills_listar` | lista a biblioteca de skills: nome, categoria, descrição e estado no projeto |
+| `skill_ler` | devolve o `SKILL.md` de uma skill |
+| `skill_gravar` | cria uma skill na biblioteca, numa categoria se for dada; só troca uma que já existe se for pedido |
+| `skill_ligar` | liga ou desliga no projeto uma skill, ou todas as de uma categoria |
 | `projeto_buscar` | procura nos arquivos do projeto e devolve os mais relevantes, com as linhas que batem |
 | `extensao_rodar` | roda um comando de uma extensão instalada (salvar um link, por exemplo) e devolve a saída |
 
@@ -319,7 +323,7 @@ Rotina agendada roda o Claude sem conversa (`claude -p`): ele responde e termina
 
 ## Skills
 
-Uma skill é uma pasta com um arquivo `SKILL.md`, no formato do Claude Code.
+Uma skill é uma pasta com um arquivo `SKILL.md` (nome e descrição no cabeçalho, instruções no corpo), o formato comum que o Claude Code e outros agentes leem.
 
 O painel (Ctrl-A `s`) lista as skills de três lugares:
 
@@ -328,6 +332,12 @@ O painel (Ctrl-A `s`) lista as skills de três lugares:
 - os plugins instalados.
 
 Espaço liga ou desliga a skill no projeto atual, criando ou removendo um link em `<projeto>/.claude/skills/<nome>`. Skills que já estão em `~/.claude/skills` aparecem marcadas com ∞, porque valem em todo projeto.
+
+### Categorias
+
+Na biblioteca do leve uma skill pode ficar dentro de uma pasta de categoria: `~/.config/leve/skills/<categoria>/<skill>/SKILL.md`. O formulário de skill nova pede o nome e, se quiser, a categoria; o painel mostra `categoria/nome`. A categoria é só a pasta: o `SKILL.md` não muda, e a skill continua servindo a qualquer agente. O nome da skill é único na biblioteca, em qualquer categoria, porque é ele que vira o link no projeto. Para mudar uma skill de categoria, mova a pasta dela.
+
+Pelo MCP interno um agente faz o mesmo que o painel: `skills_listar`, `skill_ler`, `skill_gravar` (cria já com descrição e instruções) e `skill_ligar`, que também liga de uma vez todas as skills de uma categoria. Essas quatro funcionam sem o editor aberto (`leve mcp` com `LEVE_ROOT` apontando para o projeto), porque só mexem em arquivos.
 
 ## Plugins e extensões
 

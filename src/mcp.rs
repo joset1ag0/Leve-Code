@@ -197,6 +197,40 @@ pub(crate) fn tools() -> Value {
             &["numero"],
         ),
         tool(
+            "skills_listar",
+            "Lista a biblioteca de skills do leve: nome, categoria, descrição e estado de cada uma neste projeto (ligada, desligada ou todo projeto). Uma skill é uma pasta com SKILL.md, no formato comum a vários agentes.",
+            json!({ "categoria": text("Opcional: só as skills desta categoria.") }),
+            &[],
+        ),
+        tool(
+            "skill_ler",
+            "Devolve o SKILL.md de uma skill da biblioteca: o cabeçalho e as instruções.",
+            json!({ "nome": text("Nome da skill, como aparece em skills_listar.") }),
+            &["nome"],
+        ),
+        tool(
+            "skill_gravar",
+            "Cria uma skill na biblioteca do leve, dentro de uma categoria se for dada. Só troca o texto de uma skill que já existe se substituir for verdadeiro. A skill nasce desligada: ligue no projeto com skill_ligar.",
+            json!({
+                "nome": text("Nome da skill: minúsculas, números e hífen."),
+                "categoria": text("Opcional: categoria (minúsculas, números e hífen), como video ou navegacao; é criada se não existir."),
+                "descricao": text("Uma frase que diz quando o agente deve usar a skill; é por ela que o agente escolhe."),
+                "instrucoes": text("O corpo do SKILL.md, em Markdown: o que o agente faz quando usa a skill."),
+                "substituir": { "type": "boolean", "description": "Trocar o texto se a skill já existir." },
+            }),
+            &["nome", "descricao", "instrucoes"],
+        ),
+        tool(
+            "skill_ligar",
+            "Liga ou desliga no projeto aberto uma skill, pelo nome, ou todas as de uma categoria. Skill ligada é a que os agentes do projeto enxergam (link em .claude/skills).",
+            json!({
+                "nome": text("Nome da skill."),
+                "categoria": text("Em vez do nome: todas as skills desta categoria."),
+                "ligar": { "type": "boolean", "description": "Verdadeiro (padrão) liga; falso desliga." },
+            }),
+            &[],
+        ),
+        tool(
             "projeto_buscar",
             "Procura nos arquivos do projeto aberto no leve e devolve os arquivos mais relevantes, cada um com os números e o texto das linhas que batem. Use ANTES de varrer pastas ou abrir arquivos às cegas, para saber onde algo está: uma função, uma mensagem, uma configuração, um assunto. Acha por palavras (não por expressão regular), sem ligar para acento ou maiúscula, valendo começo de palavra e os pedaços de nomes compostos (store_install, storeInstall). Respeita o .gitignore.",
             json!({
@@ -271,6 +305,11 @@ fn forward(tool: &str, args: &Value) -> (bool, String) {
                 let n = args.get("numero").and_then(Value::as_u64).unwrap_or(0) as usize;
                 crate::memory::remove(&root, general, n)
             }
+            // As skills são arquivos: também funcionam sem editor.
+            (Some(root), _) => match crate::skills::tool(&root, tool, args) {
+                Some(done) => done,
+                None => return closed,
+            },
             _ => return closed,
         };
         return match done {
@@ -303,7 +342,7 @@ pub fn serve() {
                 "protocolVersion": req["params"]["protocolVersion"].as_str().unwrap_or("2024-11-05"),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "leve", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. O que a pessoa pedir que tenha a ver com a tela (terminal novo, abrir arquivo, painel, extensão, cofre) faça primeiro por estas ferramentas, dentro do leve: terminal novo é leve_abrir_terminal. Se o leve não tiver ferramenta para o pedido, diga isso e como fazer pelo próprio leve (tecla ou botão); só faça fora do leve se dentro não for possível, e avise. Se uma ferramenta responder que as ferramentas do leve estão desligadas, avise e pergunte se a pessoa quer ligar; com o sim, chame leve_conectar. Para achar onde algo está no projeto, use projeto_buscar antes de varrer pastas. As extensões instaladas (links, memória...) se usam com extensao_rodar. Depois de ligar a máquina, a primeira chamada pode responder que o leve pediu a senha do cofre na tela: avise a pessoa, espere e tente de novo; nunca peça a senha na conversa. Valores de segredos nunca são mostrados. Quando o projeto precisar de uma chave ou senha (uma variável de .env, um token), não peça o valor na conversa: cadastre com cofre_pedir_valor, que a pessoa digita na tela, e use com cofre_rodar, que roda o comando com os segredos no ambiente e devolve a saída sem os valores.",
+                "instructions": "Ferramentas do editor leve, onde esta conversa está aberta. Comece por leve_estado. O que a pessoa pedir que tenha a ver com a tela (terminal novo, abrir arquivo, painel, extensão, cofre) faça primeiro por estas ferramentas, dentro do leve: terminal novo é leve_abrir_terminal. Se o leve não tiver ferramenta para o pedido, diga isso e como fazer pelo próprio leve (tecla ou botão); só faça fora do leve se dentro não for possível, e avise. Se uma ferramenta responder que as ferramentas do leve estão desligadas, avise e pergunte se a pessoa quer ligar; com o sim, chame leve_conectar. Para achar onde algo está no projeto, use projeto_buscar antes de varrer pastas. As extensões instaladas (links, memória...) se usam com extensao_rodar. As skills ficam na biblioteca do leve, por categoria: skills_listar mostra, skill_gravar cria e skill_ligar liga no projeto. Depois de ligar a máquina, a primeira chamada pode responder que o leve pediu a senha do cofre na tela: avise a pessoa, espere e tente de novo; nunca peça a senha na conversa. Valores de segredos nunca são mostrados. Quando o projeto precisar de uma chave ou senha (uma variável de .env, um token), não peça o valor na conversa: cadastre com cofre_pedir_valor, que a pessoa digita na tela, e use com cofre_rodar, que roda o comando com os segredos no ambiente e devolve a saída sem os valores.",
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({ "tools": tools() })),
@@ -691,7 +730,15 @@ impl App {
                 self.langs = crate::syntax::load();
                 Ok(done)
             }
-            _ => Err(format!("não conheço a ferramenta {tool}")),
+            _ => {
+                let done = crate::skills::tool(&self.root, tool, a).ok_or(format!("não conheço a ferramenta {tool}"))?;
+                // Painel de skills aberto na tela, e a árvore: mostram o que mudou.
+                if let Mode::Skills(_, sel) = self.mode {
+                    self.mode = Mode::Skills(crate::skills::list(&self.root), sel);
+                }
+                self.tree.rebuild();
+                done
+            }
         }
     }
 
