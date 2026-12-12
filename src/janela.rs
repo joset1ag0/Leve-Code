@@ -41,6 +41,9 @@ const ANSI: [u32; 16] = [
 
 type Clip = Box<dyn ClipboardProvider>;
 
+/// Largura do aviso " copiado " que aparece ao lado da seleção.
+const SEL_BTN: u16 = 9;
+
 fn rgb(c: Color, default: u32) -> u32 {
     let idx = |i: u8| -> u32 {
         match i {
@@ -136,6 +139,8 @@ struct Gui {
     wheel: f64,
     /// Seleção de texto com o mouse: (começo, fim, área em que vale).
     sel: Option<((u16, u16), (u16, u16), Rect)>,
+    /// Último clique simples, para reconhecer os dois cliques seguidos.
+    click: Option<(Instant, (u16, u16))>,
     last_save: Instant,
 }
 
@@ -203,6 +208,47 @@ impl Gui {
         let (a, b) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
         let in_rect = x >= r.x && x < r.x + r.width;
         in_rect && (y, x) >= (a.1, a.0) && (y, x) <= (b.1, b.0)
+    }
+
+    fn unselect(&mut self) {
+        self.sel = None;
+        self.app.sel_btn = None;
+    }
+
+    /// Põe o aviso de cópia logo abaixo do fim da seleção; sem linha abaixo, acima dela.
+    fn place_button(&mut self) {
+        let Some((a, b, r)) = self.sel else { return };
+        let (a, b) = if (a.1, a.0) <= (b.1, b.0) { (a, b) } else { (b, a) };
+        let y = if b.1 + 1 < r.y + r.height {
+            b.1 + 1
+        } else if a.1 > r.y {
+            a.1 - 1
+        } else {
+            b.1
+        };
+        let x = (b.0 + 1).min(r.x + r.width).saturating_sub(SEL_BTN).max(r.x);
+        self.app.sel_btn = Some((x, y, false));
+    }
+
+    /// Bloco de texto em volta da linha clicada: as linhas vizinhas até uma linha em branco.
+    fn block(&self, r: Rect) -> Option<((u16, u16), (u16, u16), Rect)> {
+        let buf = self.term.backend().buffer();
+        // Última coluna com letra na linha; nenhuma se a linha está em branco.
+        let last = |y: u16| (r.x..r.x + r.width).rev().find(|&x| !buf[(x, y)].symbol().trim().is_empty());
+        let y = self.cell.1;
+        if y >= r.y + r.height {
+            return None;
+        }
+        last(y)?;
+        let (mut top, mut bottom) = (y, y);
+        while top > r.y && last(top - 1).is_some() {
+            top -= 1;
+        }
+        while bottom + 1 < r.y + r.height && last(bottom + 1).is_some() {
+            bottom += 1;
+        }
+        let end = (top..=bottom).filter_map(last).max()?;
+        Some(((r.x, top), (end, bottom), r))
     }
 
     /// Texto da seleção, linha a linha, sem os espaços do fim.
@@ -290,7 +336,7 @@ impl Gui {
             // Letras e acentos: o texto já vem composto pelo teclado do sistema.
             _ => {
                 let Some(text) = ev.text else { return };
-                self.sel = None;
+                self.unselect();
                 for c in text.chars().filter(|c| !c.is_control()) {
                     self.app.on_msg(Msg::Input(Event::Key(KeyEvent::new(
                         KeyCode::Char(c),
@@ -300,7 +346,7 @@ impl Gui {
                 return self.redraw();
             }
         };
-        self.sel = None;
+        self.unselect();
         self.send(Event::Key(KeyEvent::new(code, m)));
     }
 
@@ -332,6 +378,9 @@ impl Gui {
         if let Some(c) = self.screen.as_mut().and_then(|s| s.clip.as_mut()) {
             let _ = c.set_contents(text);
             self.app.msg = "copiado".into();
+            if let Some(b) = &mut self.app.sel_btn {
+                b.2 = true;
+            }
         }
     }
 
@@ -594,7 +643,8 @@ impl ApplicationHandler<Msg> for Gui {
                     self.cell = cell;
                     match self.pressed {
                         Some(b) => {
-                            if let (MouseButton::Left, Some(sel)) = (b, &mut self.sel) {
+                            // Depois de dois cliques o bloco já está escolhido: arrastar não o desfaz.
+                            if let (MouseButton::Left, Some(sel), true) = (b, &mut self.sel, self.click.is_some()) {
                                 sel.1 = cell;
                             }
                             self.mouse(MouseEventKind::Drag(b));
@@ -611,26 +661,57 @@ impl ApplicationHandler<Msg> for Gui {
                     _ => return,
                 };
                 if state == ElementState::Pressed {
+                    // Clique no aviso ao lado da seleção copia de novo e mantém a seleção.
+                    if let (MouseButton::Left, Some((bx, by, _))) = (b, self.app.sel_btn) {
+                        if self.cell.1 == by && self.cell.0 >= bx && self.cell.0 < bx + SEL_BTN {
+                            self.copy();
+                            return self.redraw();
+                        }
+                    }
                     self.pressed = Some(b);
                     // Clique na barra de abas (onde fica o botão copiar) não desfaz a seleção.
                     if b == MouseButton::Left && self.cell.1 > 0 {
                         // A seleção vale dentro da área em que começou (árvore ou aba).
                         let (x, y) = self.cell;
                         let inside = |r: Rect| x >= r.x && x < r.x + r.width && y >= r.y;
-                        let area = [self.app.main, self.app.side]
+                        let mut area = [self.app.main, self.app.side]
                             .into_iter()
                             .find(|r| inside(*r))
                             .unwrap_or(self.term.backend().buffer().area);
-                        self.sel = Some((self.cell, self.cell, area));
+                        // Aba de terminal ou de arquivo à vista, sem janela por cima.
+                        let tab = match self.app.tabs.get(self.app.active) {
+                            _ if area != self.app.main || self.app.show_home() => None,
+                            _ if !matches!(self.app.mode, crate::Mode::Normal | crate::Mode::Scroll) => None,
+                            Some(crate::Tab::Image(_)) | None => None,
+                            t => t,
+                        };
+                        // No arquivo, os números das linhas ficam fora da seleção.
+                        if let Some(crate::Tab::File(d)) = tab {
+                            let g = (d.gutter() as u16).min(area.width);
+                            (area.x, area.width) = (area.x + g, area.width - g);
+                        }
+                        let twice = self
+                            .click
+                            .is_some_and(|(t, c)| c == self.cell && t.elapsed() < Duration::from_millis(400));
+                        // Dois cliques seguidos escolhem o bloco de texto inteiro.
+                        let block = if twice && tab.is_some() { self.block(area) } else { None };
+                        self.click = block.is_none().then(|| (Instant::now(), self.cell));
+                        self.sel = Some(block.unwrap_or((self.cell, self.cell, area)));
+                        self.app.sel_btn = None;
                     }
                     self.mouse(MouseEventKind::Down(b));
                 } else {
-                    self.pressed = None;
+                    if self.pressed.take().is_none() {
+                        return;
+                    }
                     if b == MouseButton::Left {
-                        // Arrastou: copia. Só clicou: não há seleção.
+                        // Arrastou ou deu dois cliques: copia. Só clicou: não há seleção.
                         match self.sel {
-                            Some((a, z, _)) if a != z => self.copy(),
-                            _ => self.sel = None,
+                            Some((a, z, _)) if a != z => {
+                                self.place_button();
+                                self.copy();
+                            }
+                            _ => self.unselect(),
                         }
                     }
                     self.mouse(MouseEventKind::Up(b));
@@ -644,7 +725,7 @@ impl ApplicationHandler<Msg> for Gui {
                 while self.wheel.abs() >= 1.0 {
                     let up = self.wheel > 0.0;
                     self.wheel -= if up { 1.0 } else { -1.0 };
-                    self.sel = None;
+                    self.unselect();
                     self.mouse(if up { MouseEventKind::ScrollUp } else { MouseEventKind::ScrollDown });
                 }
             }
@@ -706,6 +787,7 @@ pub fn run(mut app: App, rx: Receiver<Msg>) -> Result<(), String> {
         pressed: None,
         wheel: 0.0,
         sel: None,
+        click: None,
         last_save: Instant::now(),
     };
     el.run_app(&mut gui).map_err(|e| e.to_string())

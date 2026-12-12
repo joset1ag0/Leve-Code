@@ -239,12 +239,17 @@ impl Doc {
         self.cx = self.cx.min(self.len());
     }
 
+    /// Largura da margem com os números das linhas.
+    pub fn gutter(&self) -> usize {
+        self.lines.len().to_string().len() + 1
+    }
+
     /// Clique na posição (coluna, linha) da área do arquivo: leva o cursor para lá.
     pub fn click(&mut self, x: u16, y: u16) {
         if self.preview {
             return;
         }
-        let gutter = self.lines.len().to_string().len() + 1;
+        let gutter = self.gutter();
         self.cy = (self.top + y as usize).min(self.lines.len() - 1);
         let want = (x as usize).saturating_sub(gutter);
         let chars: Vec<char> = self.lines[self.cy].chars().collect();
@@ -289,7 +294,7 @@ impl Doc {
                 .render(area, buf);
             return None;
         }
-        let gutter = self.lines.len().to_string().len() + 1;
+        let gutter = self.gutter();
         if area.height == 0 || (area.width as usize) <= gutter + 1 {
             return None;
         }

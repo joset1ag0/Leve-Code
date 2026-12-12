@@ -85,7 +85,7 @@ leve ~/projeto    # outra pasta
 leve --janela     # abre a janela própria
 ```
 
-Na janela: arrastar o mouse seleciona e já copia (o rodapé avisa "copiado"); Ctrl-V, o botão direito ou o botão "colar" no canto da barra de abas colam. Sem texto copiado, Ctrl-V vai para o programa do terminal, que é como o Claude cola imagem. Ctrl-C copia quando há texto selecionado. As abas de terminal são amarelas e as de arquivo, cinza. Ctrl `+`, Ctrl `-` e Ctrl `0` mudam o tamanho da letra. Rodando dentro de outro terminal, a seleção de texto é a dele, segurando Shift.
+Na janela: arrastar o mouse seleciona e já copia, e dois cliques seguidos copiam o bloco de texto inteiro (as linhas vizinhas até uma linha em branco); um aviso "copiado" aparece ao lado do texto. No arquivo, os números das linhas não entram na cópia. Ctrl-V, o botão direito ou o botão "colar" no canto da barra de abas colam. Sem texto copiado, Ctrl-V vai para o programa do terminal, que é como o Claude cola imagem. Ctrl-C copia quando há texto selecionado. As abas de terminal são amarelas e as de arquivo, cinza. Ctrl `+`, Ctrl `-` e Ctrl `0` mudam o tamanho da letra. Rodando dentro de outro terminal, a seleção de texto é a dele, segurando Shift.
 
 A barra de baixo mostra a versão do leve e quanta memória ele está usando (Ctrl-A `?` também mostra a versão). Numa aba do Claude, ela mostra o comando para continuar a mesma conversa fora do leve (`claude --resume <código>`).
 
@@ -379,7 +379,7 @@ As extensões de links, memória e Slack trazem skills que podem ser ligadas em 
 
 - Não tem desfazer.
 - A janela usa fontes embutidas (DejaVu Sans Mono e, nos títulos, DejaVu Sans ExtraLight): emoji e alguns símbolos raros não aparecem.
-- No editor não há seleção com o teclado; copiar é arrastando o mouse.
+- No editor não há seleção com o teclado; copiar é arrastando o mouse ou com dois cliques no bloco.
 - As cores vêm de regras simples (comentário, texto, número, palavra-chave); não é uma análise completa da linguagem.
 - Arquivos de texto acima de 5 MB e binários que não são imagem não abrem; arquivo que não é UTF-8 abre somente para leitura.
 - Rotinas agendadas só rodam com o leve aberto.
