@@ -94,7 +94,8 @@ Arquivo:  Ctrl-S salva · Ctrl-F busca (Enter vazio repete)
 Mouse:    clique em aba, arquivo, pasta, lista, botão e campo · roda rola
           × fecha a aba · + abre terminal
           na guia: botão direito renomeia · roda troca a cor
-Janela:   arrastar seleciona e copia · Ctrl-V, botão direito ou o botão colar cola
+Janela:   arrastar seleciona e copia · dois cliques copiam o bloco de texto
+          Ctrl-V, botão direito ou o botão colar cola
           Ctrl + e Ctrl - mudam o tamanho da letra
 
 Abrindo de novo na mesma pasta, as abas, os nomes, o texto e os
@@ -222,6 +223,8 @@ struct App {
     chat_hits: Vec<(u16, u16, usize)>,
     /// Pedido à janela, que é quem alcança a área de transferência: copiar (true) ou colar.
     clip: Option<bool>,
+    /// Aviso ao lado do texto selecionado na janela: onde fica e se a cópia já foi feita.
+    sel_btn: Option<(u16, u16, bool)>,
     close_hit: (u16, u16),
     side: Rect,
     main: Rect,
@@ -358,6 +361,7 @@ impl App {
             plus_hit: (0, 0),
             copy_hit: (0, 0),
             paste_hit: (0, 0),
+            sel_btn: None,
             chat: plugins::chat_commands(),
             chat_hits: Vec::new(),
             clip: None,
@@ -1788,6 +1792,12 @@ impl App {
             self.big.retain(|b| {
                 b.y + b.rows <= p.y || b.y >= p.y + p.height || b.x >= p.x + p.width || b.x + b.max <= p.x
             });
+        }
+        if let Some((x, y, done)) = self.sel_btn {
+            let label = if done { " copiado " } else { " copiar " };
+            let st = self.button().add_modifier(Modifier::BOLD);
+            f.buffer_mut().set_string(x, y, label, st);
+            self.round(Rect::new(x, y, label.chars().count() as u16, 1), "botao");
         }
         self.cursor = cursor;
         if let Some(c) = cursor {
