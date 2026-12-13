@@ -4,11 +4,12 @@ Extensão do leve que abre um agente de código numa aba de terminal, usando o m
 
 O agente é o do [OpenWorker harness SDK](https://github.com/andrewyng/openworker/tree/main/harness): lê, busca e edita arquivos do projeto, vê o git e roda comandos. Ele também recebe as ferramentas do MCP do leve (abrir arquivo e painel, cofre, memória, busca no projeto, extensões).
 
-No leve, Ctrl-A `k` mostra o comando **OpenWorker: agente de código (API)**; ele também fica no botão **openworker** da barra de abas.
+No leve, Ctrl-A `k` mostra o comando **OpenWorker: agente de código (API)**. O botão **openworker** da barra de abas abre o **OpenWorker: agente com modelo local**.
 
 - **Enter** envia a mensagem.
 - **/nova** começa outra conversa; **/sair** fecha.
 - **Ctrl-C** interrompe o turno. Fora de um turno, fecha.
+- O motor fecha o turno a cada 100 chamadas ao modelo. Quando isso acontece, o agente segue sozinho até terminar ou até o Ctrl-C.
 - O agente executa sem pedir aprovação: lê, edita, roda comandos e usa as ferramentas do leve direto, mostrando cada ação na tela (`→ ferramenta argumentos`). Só as perguntas que ele mesmo faz chegam a você.
 - Arquivos fora da pasta do projeto são recusados pelas ferramentas de arquivo. Os comandos de shell rodam com as suas permissões, sem sandbox e sem confirmação.
 

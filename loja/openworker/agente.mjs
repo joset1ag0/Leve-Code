@@ -6,7 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, dirname, join } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
 
@@ -246,6 +246,13 @@ async function turn(session, text) {
       }
     }
     const result = await stream.result();
+    if (result.status === 'completed' && result.limitReached) {
+      // O motor fecha o turno ao bater o limite por turno; o agente segue sozinho.
+      console.log(dim(`\n(limite do motor por turno, ${result.limitReached.reason}: seguindo sozinho; Ctrl-C para)`));
+      stream = (await session.send('continue', { output: { reasoning: true } })).events();
+      wrote = false;
+      continue;
+    }
     if (result.status !== 'interrupted') {
       if (result.status === 'completed' && !wrote && result.finalOutput) process.stdout.write(result.finalOutput);
       if (result.status !== 'completed') {
@@ -263,6 +270,13 @@ async function turn(session, text) {
 }
 
 if (Number(process.versions.node.split('.')[0]) < 20) fail('O agente precisa do Node.js 20 ou mais novo.');
+// O motor recusa um projeto que contenha o estado ou o próprio motor (caso da pasta pessoal).
+for (const dir of [dataDir, stateDir]) {
+  const rel = relative(root, dir);
+  if (!rel.startsWith('..') && !isAbsolute(rel)) {
+    fail(`O agente não abre em ${root}: essa pasta contém os arquivos do próprio agente (${dir}). Abra o leve na pasta de um projeto e rode o comando de novo.`);
+  }
+}
 // Modelo local (OPENWORKER_LOCAL_URL, terminando em /v1): fala Chat Completions, sem
 // chave; sem OPENWORKER_MODEL, o modelo é o que o servidor estiver servindo.
 const localUrl = process.env.OPENWORKER_LOCAL_URL?.replace(/\/+$/, '');
