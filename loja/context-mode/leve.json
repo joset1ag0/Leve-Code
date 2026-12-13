@@ -1,0 +1,12 @@
+{
+  "contract": 1,
+  "name": "context-mode",
+  "description": "Liga o Context Mode no Claude Code, só no projeto aberto ou em todos: a saída das ferramentas fica fora do contexto",
+  "commands": [
+    { "title": "Context Mode: ativar neste projeto", "run": "sh \"$LEVE_EXT_DIR/ctx.sh\" ativar local" },
+    { "title": "Context Mode: desativar neste projeto", "run": "sh \"$LEVE_EXT_DIR/ctx.sh\" desativar local" },
+    { "title": "Context Mode: ativar em todos os projetos", "run": "sh \"$LEVE_EXT_DIR/ctx.sh\" ativar user" },
+    { "title": "Context Mode: desativar em todos os projetos", "run": "sh \"$LEVE_EXT_DIR/ctx.sh\" desativar user" },
+    { "title": "Context Mode: ver o estado", "run": "sh \"$LEVE_EXT_DIR/ctx.sh\" estado" }
+  ]
+}
