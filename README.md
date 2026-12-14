@@ -51,7 +51,7 @@ Windows, no PowerShell:
 irm https://raw.githubusercontent.com/joset1ag0/Leve-Code/main/install.ps1 | iex
 ```
 
-O instalador baixa o binário pronto: em Linux x86_64 e no macOS (Apple Silicon ou Intel) para `~/.local/bin/leve`; no Windows x86_64 para `%LOCALAPPDATA%\leve\leve.exe`, e acrescenta essa pasta ao PATH do usuário. No Linux o binário precisa de glibc 2.31 ou mais nova (Ubuntu 20.04, Debian 11 e posteriores), e o instalador também põe o ícone no menu de aplicativos e na área de trabalho. Em outros sistemas o `install.sh` compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado.
+O instalador baixa o binário pronto: em Linux x86_64 e no macOS (Apple Silicon ou Intel) para `~/.local/bin/leve`; no Windows x86_64 para `%LOCALAPPDATA%\leve\leve.exe`, e acrescenta essa pasta ao PATH do usuário. No Linux o binário precisa de glibc 2.31 ou mais nova (Ubuntu 20.04, Debian 11 e posteriores), e o instalador também põe o ícone no menu de aplicativos e na área de trabalho. No macOS ele cria o `~/Applications/leve.app`, que aparece no Spotlight e no Launchpad e abre o leve na janela própria. Para instalar sem o ícone, rode com `LEVE_SEM_ICONE=1`. Em outros sistemas o `install.sh` compila com o `cargo`, se o [Rust](https://rustup.rs) estiver instalado.
 
 No macOS e no Windows o leve compila, mas ainda não foi usado de verdade (veja [Limites](#limites)).
 
