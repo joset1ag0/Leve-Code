@@ -193,7 +193,7 @@ impl App {
             Some((v, g)) => format!("segredos: {v}/{g}"),
             None => "segredos: nenhum".into(),
         };
-        let chips = [('i', "assistente".to_owned()), ('c', "+ Claude".into()), ('t', "+ terminal".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
+        let chips = [('i', "assistente".to_owned()), ('c', "+ Claude".into()), ('z', "+ Codex".into()), ('C', "contas".into()), ('t', "+ terminal".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
         let mut cx = x;
         for (key, label) in chips {
             let text = format!(" {label} ");

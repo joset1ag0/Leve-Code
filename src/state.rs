@@ -13,6 +13,8 @@ pub enum TabState {
         kind: Kind,
         cwd: PathBuf,
         claude_id: Option<String>,
+        #[serde(default)]
+        accounts: Vec<crate::accounts::Account>,
         history: Vec<String>,
         #[serde(default)]
         agent: Option<String>,

@@ -1,5 +1,6 @@
 #[cfg(unix)]
 mod assist;
+mod accounts;
 mod auto;
 mod editor;
 mod home;
@@ -44,6 +45,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::{DefaultTerminal, Frame};
 
+use accounts::{Account, Opening};
 use auto::{Agent, Routine};
 use editor::Doc;
 use home::Big;
@@ -68,7 +70,8 @@ const HELP: &str = "\
 leve: editor de terminal
 
 Ctrl-A é a tecla de comando. Depois dela:
-  t  novo terminal             c  novo Claude Code
+  t  novo terminal             c  Claude
+  C  cadastrar e editar contas          z  Codex
   r  renomear a guia           x  fechar a aba (ou clique no ×)
   f  trocar a cor da guia do terminal
   n p  trocar de aba           1-9  ir para a aba
@@ -89,7 +92,7 @@ Ctrl-A é a tecla de comando. Depois dela:
 
 Árvore:   setas movem · Enter abre · ← fecha a pasta
           n novo arquivo · F2 renomeia · Delete apaga
-          a manda o arquivo ao Claude · r atualiza
+          a manda o arquivo ao Claude ou Codex · r atualiza
 Arquivo:  Ctrl-S salva · Ctrl-F busca (Enter vazio repete)
 Mouse:    clique em aba, arquivo, pasta, lista, botão e campo · roda rola
           × fecha a aba · + abre terminal
@@ -107,7 +110,7 @@ depois de desligar.
 const TAB_COLORS: [Color; 6] =
     [Color::Red, Color::Green, Color::Yellow, Color::Blue, Color::Magenta, Color::Cyan];
 
-const LEADER_HINT: &str = " h início · l cofre · j loja · w workspace · t term · c claude · i assistente · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
+const LEADER_HINT: &str = " h início · l cofre · j loja · w workspace · t term · c Claude · C contas · z Codex · i assistente · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
 
 enum Tab {
     Term(Term),
@@ -123,6 +126,7 @@ enum Focus {
 
 #[derive(Clone)]
 enum Prompt {
+    Account(Account, bool),
     Rename,
     Find,
     NewSkill,
@@ -159,6 +163,7 @@ enum Mode {
     Screen(screen::Screen),
     Skills(Vec<Skill>, usize),
     Plugins(Vec<Plugin>, usize),
+    Accounts(Vec<Account>, usize, Option<Opening>),
     Agents(Vec<Agent>, usize),
     Routines(Vec<Routine>, usize),
     Commands(Vec<ExtCommand>, usize),
@@ -413,9 +418,12 @@ impl App {
         };
         for t in st.tabs {
             match t {
-                TabState::Term { name, kind, cwd, claude_id, history, agent, program, cmds, color, secrets } => {
+                TabState::Term { name, kind, cwd, claude_id, accounts, history, agent, program, cmds, color, secrets } => {
                     let id = app.id();
                     let mut t = Term::new(id, name, kind, cwd, claude_id, history);
+                    t.accounts = accounts;
+                    t.refresh_accounts();
+                    t.resume_codex = kind == Kind::Codex;
                     t.agent = agent;
                     t.program = program;
                     t.cmds = cmds;
@@ -456,6 +464,7 @@ impl App {
                     kind: t.kind,
                     cwd: t.current_cwd(),
                     claude_id: t.claude_id.clone(),
+                    accounts: t.accounts.clone(),
                     history: t.history(),
                     agent: t.agent.clone(),
                     program: t.program.clone(),
@@ -492,16 +501,17 @@ impl App {
         self.home = false;
     }
 
-    fn new_term(&mut self, kind: Kind, agent: Option<String>) {
+    fn open_term(&mut self, kind: Kind, agent: Option<String>, accounts: Vec<Account>) {
         let n = self.tabs.iter().filter(|t| matches!(t, Tab::Term(x) if x.kind == kind)).count();
         let name = match (&agent, kind) {
             (Some(a), _) if a == memory::ASSISTANT => "assistente".into(),
             (Some(a), _) => a.clone(),
-            (None, Kind::Claude) => format!("claude {}", n + 1),
+            (None, Kind::Claude | Kind::Codex) => accounts[0].label(),
             (None, Kind::Shell) => format!("term {}", n + 1),
         };
         let id = self.id();
         let mut t = Term::new(id, name, kind, self.root.clone(), None, Vec::new());
+        t.accounts = accounts;
         t.agent = agent;
         t.secrets = self.pick.clone();
         self.push_tab(Tab::Term(t));
@@ -556,13 +566,13 @@ impl App {
         self.tabs.iter().any(|t| matches!(t, Tab::File(d) if d.dirty))
     }
 
-    fn send_to_claude(&mut self, path: &Path) {
+    fn send_to_chat(&mut self, path: &Path) {
         let rel = path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().into_owned();
-        let is_claude = |t: &Tab| matches!(t, Tab::Term(x) if x.kind == Kind::Claude && x.alive);
-        let target = if self.tabs.get(self.active).is_some_and(is_claude) {
+        let is_chat = |t: &Tab| matches!(t, Tab::Term(x) if x.kind != Kind::Shell && x.alive);
+        let target = if self.tabs.get(self.active).is_some_and(is_chat) {
             Some(self.active)
         } else {
-            self.tabs.iter().rposition(is_claude)
+            self.tabs.iter().rposition(is_chat)
         };
         match target {
             Some(i) => {
@@ -573,7 +583,7 @@ impl App {
                 self.focus = Focus::Main;
                 self.home = false;
             }
-            None => self.msg = "nenhum Claude aberto: Ctrl-A c abre um".into(),
+            None => self.msg = "abra Claude (Ctrl-A c) ou Codex (Ctrl-A z)".into(),
         }
     }
 
@@ -848,6 +858,7 @@ impl App {
             }
             Mode::Skills(v, s) => Some((v.len(), s)),
             Mode::Plugins(v, s) => Some((v.len(), s)),
+            Mode::Accounts(v, s, _) => Some((v.len(), s)),
             Mode::Agents(v, s) => Some((v.len(), s)),
             Mode::Routines(v, s) => Some((v.len(), s)),
             Mode::Commands(v, s) => Some((v.len(), s)),
@@ -1014,6 +1025,7 @@ impl App {
             Mode::Screen(s) => self.screen_key(k, s),
             Mode::Skills(items, sel) => self.skills_key(k, items, sel),
             Mode::Plugins(items, sel) => self.plugins_key(k, items, sel),
+            Mode::Accounts(items, sel, opening) => self.accounts_key(k, items, sel, opening),
             Mode::Agents(items, sel) => self.agents_key(k, items, sel),
             Mode::Routines(items, sel) => self.routines_key(k, items, sel),
             Mode::Commands(items, sel) => self.commands_key(k, items, sel),
@@ -1051,6 +1063,8 @@ impl App {
             }
             KeyCode::Char('t') => self.new_term(Kind::Shell, None),
             KeyCode::Char('c') => self.new_term(Kind::Claude, None),
+            KeyCode::Char('C') => self.manage_accounts(),
+            KeyCode::Char('z') => self.new_term(Kind::Codex, None),
             #[cfg(unix)]
             KeyCode::Char('y') => {
                 let c = self.assist.clone();
@@ -1256,7 +1270,7 @@ impl App {
             KeyCode::Char('r') => self.tree.rebuild(),
             KeyCode::Char('a') => {
                 if let Some(p) = self.tree.selected().map(|n| n.path.clone()) {
-                    self.send_to_claude(&p);
+                    self.send_to_chat(&p);
                 }
             }
             KeyCode::Tab => self.focus = Focus::Main,
@@ -2010,12 +2024,18 @@ impl App {
                 Some(Tab::Term(t)) => {
                     // O código serve para continuar a mesma conversa fora do leve.
                     let mut s = match (t.kind, &t.claude_id) {
+                        (Kind::Claude, Some(id)) if t.accounts.iter().any(|a| !a.id.is_empty()) =>
+                            format!(" Claude · sessão {id}"),
+                        (Kind::Codex, _) => " Codex · /resume para escolher uma conversa".into(),
                         (Kind::Claude, Some(id)) => {
                             let program = if t.program.trim().is_empty() { "claude" } else { t.program.trim() };
                             format!(" continuar esta conversa: {program} --resume {id}")
                         }
                         _ => " Ctrl-A ? ajuda".into(),
                     };
+                    for account in &t.accounts {
+                        s.push_str(&format!(" · {}: {}", account.service(), account.alias));
+                    }
                     if let Some((v, g)) = &t.secrets {
                         s.push_str(&format!(" · segredos {v}/{g}"));
                     }

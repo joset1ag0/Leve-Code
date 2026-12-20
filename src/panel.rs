@@ -46,6 +46,12 @@ impl Form {
     pub fn new(ask: Prompt, initial: String) -> Form {
         let name_rule = "Nome só com minúsculas, números e hífen.";
         let (title, hint, labels): (String, &str, Vec<(&str, bool)>) = match &ask {
+            Prompt::Account(a, new) => (
+                format!("{} · {}", a.service(), if *new { "Cadastrar conta" } else { "Editar apelido" }),
+                if *new { "Depois de salvar, faça login na nova aba. Use um apelido como Pessoal ou Trabalho." }
+                else { "O apelido identifica a conta ao abrir uma aba." },
+                vec![("Apelido", false)],
+            ),
             Prompt::Rename => ("Renomear a guia".into(), "", vec![("Nome", false)]),
             Prompt::Find => (
                 "Buscar no arquivo".into(),
@@ -219,6 +225,20 @@ impl App {
     fn commit(&mut self, ask: &Prompt, v: &[String]) -> Result<(), String> {
         let first = v[0].as_str();
         let made = match ask {
+            Prompt::Account(a, new) => {
+                let account = a.save(first)?;
+                if *new {
+                    self.open_term(account.kind, None, vec![account]);
+                } else {
+                    for tab in &mut self.tabs {
+                        if let Tab::Term(t) = tab {
+                            t.refresh_accounts();
+                        }
+                    }
+                    self.manage_accounts();
+                }
+                return Ok(());
+            }
             Prompt::Rename => {
                 let name = first.trim();
                 if name.is_empty() {
@@ -513,6 +533,20 @@ impl App {
                         ("Apagar", key('d')),
                         close,
                     ],
+                };
+                (panel, *sel)
+            }
+            Mode::Accounts(items, sel, opening) => {
+                let picking = opening.is_some();
+                let panel = Panel {
+                    title: if picking { format!("Qual conta do {} quer usar?", items[0].service()) }
+                        else { "Contas do Claude e do Codex".into() },
+                    hint: if picking { "A escolha vale só para esta aba.".into() }
+                        else { "As contas principais usam o login atual. Cadastre outra conta ou edite o apelido.".into() },
+                    empty: String::new(),
+                    rows: items.iter().map(|a| (a.alias.clone(), a.service().into(), false)).collect(),
+                    buttons: if picking { vec![("Usar nesta aba", ENTER), ("Cancelar", ESC)] }
+                        else { vec![("Abrir", ENTER), ("Novo Claude", key('c')), ("Novo Codex", key('z')), ("Editar apelido", key('r')), close] },
                 };
                 (panel, *sel)
             }
