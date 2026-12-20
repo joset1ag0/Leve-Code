@@ -30,6 +30,7 @@ pub enum Msg {
 pub enum Kind {
     Shell,
     Claude,
+    Codex,
 }
 
 pub struct Term {
@@ -37,6 +38,8 @@ pub struct Term {
     pub name: String,
     pub kind: Kind,
     pub cwd: PathBuf,
+    pub accounts: Vec<crate::accounts::Account>,
+    pub resume_codex: bool,
     pub claude_id: Option<String>,
     pub parser: vt100::Parser,
     pub alive: bool,
@@ -68,8 +71,7 @@ fn nz(v: u16) -> NonZeroU16 {
     NonZeroU16::new(v.max(1)).unwrap()
 }
 
-fn claude_session_exists(id: &str) -> bool {
-    let Some(base) = crate::sessions::claude_home() else { return false };
+fn claude_session_exists(base: &std::path::Path, id: &str) -> bool {
     let Ok(projects) = std::fs::read_dir(base.join("projects")) else { return false };
     projects.flatten().any(|p| p.path().join(format!("{id}.jsonl")).is_file())
 }
@@ -90,6 +92,8 @@ impl Term {
             kind,
             cwd,
             claude_id,
+            accounts: Vec::new(),
+            resume_codex: false,
             parser: vt100::Parser::new(nz(24), nz(80), SCROLLBACK),
             alive: false,
             run: None,
@@ -157,15 +161,39 @@ impl Term {
         }
     }
 
-    fn try_spawn(&mut self, tx: &Sender<Msg>) -> Result<(), String> {
-        let (r, c) = self.parser.screen().size();
-        let size = PtySize { rows: r.get(), cols: c.get(), pixel_width: 0, pixel_height: 0 };
-        let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
+    pub fn refresh_accounts(&mut self) {
+        for account in &mut self.accounts {
+            let Ok(items) = crate::accounts::Account::list(account.kind) else { continue };
+            if let Some(current) = items.into_iter().find(|a| a.id == account.id) {
+                if self.kind == account.kind && self.name == account.label() {
+                    self.name = current.label();
+                }
+                *account = current;
+            }
+        }
+    }
+
+    fn command(&mut self) -> Result<CommandBuilder, String> {
         let mut cmd = match self.kind {
             _ if self.run.is_some() => CommandBuilder::from_argv(
                 self.run.take().unwrap().into_iter().map(Into::into).collect(),
             ),
             Kind::Shell => CommandBuilder::new_default_prog(),
+            Kind::Codex => {
+                let mut c = CommandBuilder::new("codex");
+                #[cfg(unix)]
+                if let (Some(exe), Some(_)) = (crate::mcp::exe(), crate::mcp::socket()) {
+                    c.arg("-c");
+                    c.arg(format!(
+                        r#"mcp_servers.leve={{command={},args=["mcp"],env_vars=["LEVE_SOCK"]}}"#,
+                        serde_json::json!(exe)
+                    ));
+                }
+                if self.resume_codex {
+                    c.arg("resume");
+                }
+                c
+            }
             Kind::Claude => {
                 let id = self
                     .claude_id
@@ -176,7 +204,10 @@ impl Term {
                 for w in words {
                     c.arg(w);
                 }
-                c.arg(if claude_session_exists(&id) { "--resume" } else { "--session-id" });
+                let base = self.accounts.iter().find(|a| a.kind == Kind::Claude)
+                    .map(|a| a.directory()).transpose()?.flatten().or_else(crate::sessions::claude_home);
+                let resume = base.as_ref().is_some_and(|p| claude_session_exists(p, &id));
+                c.arg(if resume { "--resume" } else { "--session-id" });
                 c.arg(id);
                 match self.agent.as_deref() {
                     // O assistente do leve é o Claude Code com um papel e a memória de agora.
@@ -226,6 +257,17 @@ impl Term {
         for (k, v) in self.env.drain(..) {
             cmd.env(k, v);
         }
+        for account in &self.accounts {
+            account.apply(&mut cmd)?;
+        }
+        Ok(cmd)
+    }
+
+    fn try_spawn(&mut self, tx: &Sender<Msg>) -> Result<(), String> {
+        let (r, c) = self.parser.screen().size();
+        let size = PtySize { rows: r.get(), cols: c.get(), pixel_width: 0, pixel_height: 0 };
+        let pair = native_pty_system().openpty(size).map_err(|e| e.to_string())?;
+        let cmd = self.command()?;
         let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
@@ -386,8 +428,8 @@ impl Term {
         if !self.started {
             return self.pending.clone();
         }
-        if self.kind == Kind::Claude {
-            return Vec::new(); // o próprio Claude redesenha a conversa ao retomar
+        if self.kind != Kind::Shell {
+            return Vec::new(); // o próprio assistente redesenha a conversa
         }
         let s = self.parser.screen_mut();
         let (rows, cols) = s.size();

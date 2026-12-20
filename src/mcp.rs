@@ -111,8 +111,8 @@ pub(crate) fn tools() -> Value {
         ),
         tool(
             "leve_abrir_terminal",
-            "Abre uma aba nova dentro do leve: um terminal, ou outra conversa do Claude Code. Use sempre que a pessoa pedir um terminal novo; não abra janela de terminal fora do leve.",
-            json!({ "tipo": { "type": "string", "enum": ["terminal", "claude"], "description": "Padrão: terminal." } }),
+            "Abre uma aba nova dentro do leve: um terminal, ou outra conversa do Claude Code ou Codex. Use sempre que a pessoa pedir um terminal novo; não abra janela de terminal fora do leve.",
+            json!({ "tipo": { "type": "string", "enum": ["terminal", "claude", "codex"], "description": "Padrão: terminal." } }),
             &[],
         ),
         tool(
@@ -611,10 +611,18 @@ impl App {
                 if typing {
                     return busy();
                 }
-                let claude = s("tipo") == "claude";
+                let kind = match s("tipo").as_str() {
+                    "claude" => Kind::Claude,
+                    "codex" => Kind::Codex,
+                    _ => Kind::Shell,
+                };
                 self.mode = Mode::Normal;
-                self.new_term(if claude { crate::term::Kind::Claude } else { crate::term::Kind::Shell }, None);
-                Ok(if claude { "aba nova do Claude aberta no leve" } else { "terminal novo aberto numa aba do leve" }.into())
+                self.new_term(kind, None);
+                Ok(if matches!(self.mode, Mode::Accounts(..)) {
+                    "escolha a conta na tela do leve"
+                } else {
+                    "aba nova aberta no leve"
+                }.into())
             }
             "leve_abrir_arquivo" => {
                 let path = std::fs::canonicalize(self.root.join(s("caminho"))).map_err(|e| e.to_string())?;
@@ -751,6 +759,7 @@ impl App {
             .map(|(i, t)| {
                 let (kind, name) = match t {
                     Tab::Term(t) if t.kind == Kind::Claude => ("claude", t.name.clone()),
+                    Tab::Term(t) if t.kind == Kind::Codex => ("codex", t.name.clone()),
                     Tab::Term(t) => ("terminal", t.name.clone()),
                     Tab::File(d) => ("arquivo", d.path.display().to_string()),
                     Tab::Image(m) => ("imagem", m.path.display().to_string()),

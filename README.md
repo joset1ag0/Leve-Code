@@ -73,7 +73,17 @@ rustup target add x86_64-unknown-linux-musl
 cargo build --release --no-default-features --target x86_64-unknown-linux-musl
 ```
 
-O Claude Code é opcional: sem ele instalado, só a aba do Claude deixa de funcionar.
+Claude Code e Codex CLI são opcionais. Para usar cada um, instale o respectivo comando no PATH.
+
+### Contas por aba
+
+Na tela inicial, abra **contas** (Ctrl-A e depois Shift+C). A conta **Principal** de cada serviço usa o login atual. Selecione **Editar apelido** para chamá-la, por exemplo, de Pessoal. Clique em **Novo Claude** ou **Novo Codex**, informe um apelido como Trabalho e faça login na aba que abrir.
+
+Quando houver mais de uma conta do serviço, cada aba nova pergunta qual usar. Um terminal comum pergunta pelos dois serviços que tiverem várias contas. Esc cancela a abertura. As abas abertas mantêm suas contas, inclusive ao restaurar o projeto.
+
+Cada conta adicional usa uma pasta própria em `~/.config/leve/contas` no Linux. O Leve define `CLAUDE_CONFIG_DIR` ou `CODEX_HOME` para o processo da aba. O login fica a cargo do respectivo programa. A lista de conversas da tela inicial e os resumos continuam vinculados ao Claude principal.
+
+Ao restaurar uma aba do Codex, o Leve abre o seletor de conversas do projeto com `codex resume`. No Unix, a aba recebe o MCP do Leve sem gravar alterações no arquivo de configuração do Codex.
 
 ## Usar
 
@@ -106,7 +116,9 @@ Ctrl-A `w` (ou o botão "workspaces" da tela inicial) lista as pastas já usadas
 | `j` | loja de extensões |
 | `t` | novo terminal |
 | `f` | trocar a cor da guia do terminal |
-| `c` | novo Claude Code |
+| `c` | nova aba do Claude Code |
+| `C` (Shift + c) | cadastrar contas ou editar apelidos |
+| `z` | Codex |
 | `r` | renomear a sessão |
 | `x` | fechar a aba |
 | `n` / `p` | próxima aba / aba anterior |
@@ -126,7 +138,7 @@ Ctrl-A `w` (ou o botão "workspaces" da tela inicial) lista as pastas já usadas
 | `q` | sair (tudo fica salvo) |
 | `Ctrl-A` | manda Ctrl-A ao terminal |
 
-**Na árvore:** setas movem, Enter abre o arquivo ou a pasta, seta para a esquerda fecha a pasta, `n` cria arquivo (ou pasta, terminando o nome com `/`), F2 renomeia, Delete apaga (pede confirmação e não vai para a lixeira), `a` manda o arquivo ao Claude, `r` atualiza.
+**Na árvore:** setas movem, Enter abre o arquivo ou a pasta, seta para a esquerda fecha a pasta, `n` cria arquivo (ou pasta, terminando o nome com `/`), F2 renomeia, Delete apaga (pede confirmação e não vai para a lixeira), `a` manda o arquivo à aba ativa do Claude ou Codex (ou à última aberta se outra aba estiver ativa), `r` atualiza.
 
 **No arquivo:** Ctrl-S salva, Ctrl-F busca (Enter com o campo vazio repete a última busca).
 
