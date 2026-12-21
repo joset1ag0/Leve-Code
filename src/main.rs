@@ -87,6 +87,7 @@ Ctrl-A é a tecla de comando. Depois dela:
   k  comandos das extensões    v  Markdown: ler/editar
   .  rodar de novo o último comando do terminal
   m  memória: o Claude resume onde você parou
+  S  compartilhar: copia o link do projeto no GitHub
   [  rolar o terminal          ?  ajuda e versão (sobre)
   q  sair (tudo fica salvo)    Ctrl-A  manda Ctrl-A ao terminal
 
@@ -110,7 +111,7 @@ depois de desligar.
 const TAB_COLORS: [Color; 6] =
     [Color::Red, Color::Green, Color::Yellow, Color::Blue, Color::Magenta, Color::Cyan];
 
-const LEADER_HINT: &str = " h início · l cofre · j loja · w workspace · t term · c Claude · C contas · z Codex · i assistente · a agentes · o rotinas · s skills · g plugins · k comandos · r renomear · x fechar · ? todas";
+const LEADER_HINT: &str = " h início · l cofre · j loja · w workspace · t term · c Claude · C contas · z Codex · i assistente · a agentes · o rotinas · s skills · g plugins · k comandos · S compartilhar · r renomear · x fechar · ? todas";
 
 enum Tab {
     Term(Term),
@@ -228,6 +229,9 @@ struct App {
     chat_hits: Vec<(u16, u16, usize)>,
     /// Pedido à janela, que é quem alcança a área de transferência: copiar (true) ou colar.
     clip: Option<bool>,
+    /// Texto que a janela põe na área de transferência (o link do projeto, por exemplo).
+    clip_text: Option<String>,
+    share_hit: (u16, u16),
     /// Aviso ao lado do texto selecionado na janela: onde fica e se a cópia já foi feita.
     sel_btn: Option<(u16, u16, bool)>,
     close_hit: (u16, u16),
@@ -370,6 +374,8 @@ impl App {
             chat: plugins::chat_commands(),
             chat_hits: Vec::new(),
             clip: None,
+            clip_text: None,
+            share_hit: (0, 0),
             close_hit: (0, 0),
             side: Rect::default(),
             main: Rect::default(),
@@ -523,6 +529,35 @@ impl App {
         let mut t = Term::new(id, name, Kind::Shell, cwd, None, Vec::new());
         t.run = Some(argv).filter(|a| !a.is_empty());
         t
+    }
+
+    /// Compartilhar o projeto: copia o link do repositório no GitHub. Sem repositório
+    /// lá, abre o `gh repo create` numa aba, que pergunta nome, visibilidade e envio.
+    fn share(&mut self) {
+        let origin = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&self.root)
+            .args(["remote", "get-url", "origin"])
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
+        match origin.as_deref().and_then(web_link) {
+            Some(link) => {
+                self.msg = if self.pixels {
+                    self.clip_text = Some(link.clone());
+                    format!("link do projeto copiado: {link}")
+                } else {
+                    format!("link do projeto: {link}")
+                };
+            }
+            None => {
+                let root = self.root.clone();
+                self.run_in_term("GitHub".into(), vec!["gh".into(), "repo".into(), "create".into()], root);
+                self.msg = "o projeto ainda não está no GitHub: responda ao gh nesta aba; depois, compartilhar copia o link".into();
+            }
+        }
     }
 
     fn run_in_term(&mut self, name: String, argv: Vec<String>, cwd: PathBuf) {
@@ -904,6 +939,8 @@ impl App {
             let middle = m.kind == MouseEventKind::Down(MouseButton::Middle);
             if left && x >= self.home_hit.0 && x < self.home_hit.1 {
                 self.go_home();
+            } else if left && x >= self.share_hit.0 && x < self.share_hit.1 {
+                self.share();
             } else if left && x >= self.copy_hit.0 && x < self.copy_hit.1 {
                 self.clip = Some(true);
             } else if left && x >= self.paste_hit.0 && x < self.paste_hit.1 {
@@ -1064,6 +1101,7 @@ impl App {
             KeyCode::Char('t') => self.new_term(Kind::Shell, None),
             KeyCode::Char('c') => self.new_term(Kind::Claude, None),
             KeyCode::Char('C') => self.manage_accounts(),
+            KeyCode::Char('S') => self.share(),
             KeyCode::Char('z') => self.new_term(Kind::Codex, None),
             #[cfg(unix)]
             KeyCode::Char('y') => {
@@ -1908,7 +1946,7 @@ impl App {
         f.render_widget(Paragraph::new(Line::from(spans)), area);
         // Só a janela alcança a área de transferência; no terminal, quem copia e cola é ele.
         (self.copy_hit, self.paste_hit) = ((0, 0), (0, 0));
-        let end = area.x + area.width;
+        let mut end = area.x + area.width;
         if self.pixels && x + 3 + 17 <= end {
             let st = self.button();
             f.buffer_mut().set_string(end - 16, area.y, " copiar ", st);
@@ -1917,10 +1955,21 @@ impl App {
             self.round(Rect::new(end - 7, area.y, 7, 1), "botao");
             self.copy_hit = (end - 16, end - 8);
             self.paste_hit = (end - 7, end);
+            end -= 17;
         }
-        // Botões das extensões, à esquerda de copiar e colar, só com um terminal à vista.
+        // Compartilhar o projeto: à esquerda de copiar e colar (no terminal, no canto).
+        self.share_hit = (0, 0);
+        const SHARE: &str = " compartilhar ";
+        let sw = SHARE.chars().count() as u16;
+        if x + 3 + sw < end {
+            f.buffer_mut().set_string(end - sw, area.y, SHARE, self.button());
+            self.round(Rect::new(end - sw, area.y, sw, 1), "botao");
+            self.share_hit = (end - sw, end);
+            end -= sw + 1;
+        }
+        // Botões das extensões, à esquerda dos outros, só com um terminal à vista.
         self.chat_hits.clear();
-        let mut right = if self.copy_hit.1 > 0 { end - 17 } else { end };
+        let mut right = end;
         if !self.show_home() && matches!(self.tabs.get(self.active), Some(Tab::Term(_))) {
             let st = self.button();
             for i in 0..self.chat.len() {
@@ -2089,6 +2138,23 @@ fn ram_mb() -> Option<u64> {
     Some(pages * 4096 / (1024 * 1024))
 }
 
+/// Endereço de navegador de um remoto do git: `git@host:dono/repo.git` e
+/// `https://host/dono/repo.git` viram `https://host/dono/repo`.
+fn web_link(remote: &str) -> Option<String> {
+    let r = remote.trim().trim_end_matches('/');
+    let r = r.strip_suffix(".git").unwrap_or(r);
+    let rest = if let Some(rest) = r.strip_prefix("git@") {
+        rest.replacen(':', "/", 1)
+    } else if let Some(rest) = r.strip_prefix("ssh://git@") {
+        rest.to_owned()
+    } else {
+        let rest = r.strip_prefix("https://").or_else(|| r.strip_prefix("http://"))?;
+        // Tira usuário ou token que venha antes do @.
+        rest.rsplit_once('@').map_or(rest, |(_, host)| host).to_owned()
+    };
+    rest.contains('/').then(|| format!("https://{rest}"))
+}
+
 fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let (w, h) = (w.min(area.width), h.min(area.height));
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
@@ -2253,5 +2319,20 @@ fn main() {
     ratatui::restore();
     if let Err(e) = res {
         eprintln!("leve: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::web_link;
+
+    #[test]
+    fn link_do_remoto() {
+        let gh = Some("https://github.com/dono/repo".to_owned());
+        assert_eq!(web_link("git@github.com:dono/repo.git"), gh);
+        assert_eq!(web_link("https://github.com/dono/repo.git"), gh);
+        assert_eq!(web_link("https://x-access-token:segredo@github.com/dono/repo"), gh);
+        assert_eq!(web_link("ssh://git@github.com/dono/repo.git"), gh);
+        assert_eq!(web_link("/caminho/local"), None);
     }
 }
