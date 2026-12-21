@@ -193,7 +193,9 @@ impl App {
             Some((v, g)) => format!("segredos: {v}/{g}"),
             None => "segredos: nenhum".into(),
         };
-        let chips = [('i', "assistente".to_owned()), ('c', "+ Claude".into()), ('z', "+ Codex".into()), ('C', "contas".into()), ('t', "+ terminal".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
+        // Primeiro o que abre uma aba nova; o Claude, que é o mais usado, em destaque.
+        let chips = [('c', "+ Claude".to_owned()), ('z', "+ Codex".into()), ('t', "+ terminal".into()), ('i', "assistente".into()), ('C', "contas".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
+        let main_look = self.theme.look("botao:principal");
         let mut cx = x;
         for (key, label) in chips {
             let text = format!(" {label} ");
@@ -203,8 +205,12 @@ impl App {
                 cx = x;
                 y += 2;
             }
-            buf.set_string(cx, y, &text, self.button());
-            self.round(Rect::new(cx, y, cw, 1), "botao");
+            let (st, look) = match (key, self.pixels, main_look.bg) {
+                ('c', true, Some(bg)) => (Style::default().bg(bg).fg(main_look.fg.unwrap_or(Color::Black)).add_modifier(Modifier::BOLD), "botao:principal"),
+                _ => (self.button(), "botao"),
+            };
+            buf.set_string(cx, y, &text, st);
+            self.round(Rect::new(cx, y, cw, 1), look);
             self.home_chips.push((Rect::new(cx, y, cw, 1), key));
             cx += cw + 1;
         }
@@ -218,7 +224,10 @@ impl App {
             if tx + tw > x + w {
                 break;
             }
-            let st = if i == self.home_tab {
+            let st = if i == self.home_tab && self.pixels {
+                // Na janela, a aba escolhida é sublinhada na cor de destaque, sem bloco.
+                Style::default().fg(accent).add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+            } else if i == self.home_tab {
                 Style::default().fg(Color::Black).bg(accent).add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(soft)

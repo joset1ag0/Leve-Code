@@ -19,9 +19,11 @@ Você só escreve o que quer mudar. Salvou o arquivo, a janela se atualiza sozin
 | `janela` | fundo e texto de tudo; `linha` é a altura da linha |
 | `barra` | faixa das abas, no topo |
 | `rodape` | faixa de baixo |
+| `lateral` | fundo da árvore de arquivos (com ele, some o traço que a separa) |
 | `aba-terminal`, `aba-terminal:ativa` | abas de terminal e do Claude |
 | `aba-arquivo`, `aba-arquivo:ativa` | abas de arquivo |
 | `botao` | todo botão clicável |
+| `botao:principal` | o botão em destaque da tela inicial (+ Claude) |
 | `cartao`, `cartao:escolhido` | cartões da tela inicial e linha escolhida nos painéis |
 | `campo` | campos de digitar |
 | `painel` | painéis e formulários que abrem por cima |

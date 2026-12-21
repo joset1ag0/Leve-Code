@@ -561,6 +561,22 @@ impl Gui {
                 pen += m.advance_width;
             }
         }
+        // Com um painel aberto, o que fica em volta escurece; o rodapé, que diz as teclas, não.
+        if !matches!(self.app.mode, crate::Mode::Normal | crate::Mode::Leader | crate::Mode::Scroll) {
+            let p = self.app.panel_rect;
+            let (px0, py0) = (p.x as usize * cw, p.y as usize * ch);
+            let (px1, py1) = ((p.x + p.width) as usize * cw, (p.y + p.height) as usize * ch);
+            let foot = (area.height.saturating_sub(1) as usize * ch).min(sh);
+            for y in 0..foot {
+                let inside_y = y >= py0 && y < py1;
+                for x in 0..sw {
+                    if !(inside_y && x >= px0 && x < px1) {
+                        let i = y * sw + x;
+                        px[i] = blend(px[i], 0, 110);
+                    }
+                }
+            }
+        }
         Some(px)
     }
 }
