@@ -17,13 +17,16 @@
 janela { fundo: var(--fundo); texto: var(--texto); linha: 1.25; }
 barra { fundo: var(--fundo-fundo); }
 rodape { fundo: var(--fundo-fundo); texto: var(--apagado); }
+lateral { fundo: #13151a; }
 
-aba-terminal { fundo: #7d6a2b; texto: #101216; }
-aba-terminal:ativa { fundo: var(--amarelo); texto: #101216; }
-aba-arquivo { fundo: #4a4f5a; texto: var(--texto); }
-aba-arquivo:ativa { fundo: #c3c7d0; texto: #101216; }
+/* A aba ativa tem o fundo da área de baixo, como se continuasse nela. */
+aba-terminal { fundo: var(--fundo-fundo); texto: #a08c4a; }
+aba-terminal:ativa { fundo: var(--fundo); texto: var(--amarelo); }
+aba-arquivo { fundo: var(--fundo-fundo); texto: var(--apagado); }
+aba-arquivo:ativa { fundo: var(--fundo); texto: var(--texto); }
 
 botao { fundo: var(--superficie-alta); texto: var(--texto); raio: 6; }
+botao:principal { fundo: var(--destaque); texto: #101216; raio: 6; }
 cartao { fundo: var(--superficie); raio: 8; }
 cartao:escolhido { fundo: var(--superficie-alta); raio: 8; }
 campo { fundo: var(--superficie-alta); texto: var(--texto); raio: 5; }

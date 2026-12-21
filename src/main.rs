@@ -1888,8 +1888,17 @@ impl App {
                 Span::styled(l.as_str(), st)
             })
             .collect();
-        let home = if self.show_home() { Modifier::REVERSED | Modifier::BOLD } else { Modifier::DIM };
-        spans.insert(0, Span::styled(HOME, Style::default().add_modifier(home)));
+        let home = match (self.pixels, self.show_home()) {
+            // Na janela o ⌂ ativo é como uma aba ativa: fundo da área de baixo, na cor de destaque.
+            (true, true) => Style::default()
+                .bg(self.theme.look("janela").bg.unwrap_or(Color::Reset))
+                .fg(self.tones().2)
+                .add_modifier(Modifier::BOLD),
+            (true, false) => Style::default().fg(self.tones().3),
+            (false, true) => Style::default().add_modifier(Modifier::REVERSED | Modifier::BOLD),
+            (false, false) => Style::default().add_modifier(Modifier::DIM),
+        };
+        spans.insert(0, Span::styled(HOME, home));
         spans.push(Span::raw(" + "));
         if self.pixels {
             if let Some(bg) = self.theme.look("barra").bg {
@@ -1932,6 +1941,9 @@ impl App {
         if area.width < 2 || area.height == 0 {
             return;
         }
+        // Na janela a árvore é uma faixa de fundo próprio, sem traço separando.
+        let side_bg = self.theme.look("lateral").bg.filter(|_| self.pixels);
+        let (card, card_sel, accent, soft) = self.tones();
         let h = area.height as usize;
         let t = &mut self.tree;
         if t.sel < t.top {
@@ -1940,23 +1952,48 @@ impl App {
             t.top = t.sel + 1 - h;
         }
         let w = area.width - 1;
+        if let Some(bg) = side_bg {
+            buf.set_style(area, Style::default().bg(bg));
+        }
+        let pad = u16::from(self.pixels);
         for row in 0..h {
             let y = area.y + row as u16;
-            buf[(area.x + w, y)]
-                .set_symbol("│")
-                .set_style(Style::default().add_modifier(Modifier::DIM));
+            if side_bg.is_none() {
+                buf[(area.x + w, y)]
+                    .set_symbol("│")
+                    .set_style(Style::default().add_modifier(Modifier::DIM));
+            }
             let Some(n) = t.nodes.get(t.top + row) else { continue };
             let mark = match (n.is_dir, t.expanded.contains(&n.path)) {
                 (true, true) => "▾ ",
                 (true, false) => "▸ ",
                 _ => "  ",
             };
+            let selected = t.top + row == t.sel;
+            let focused = self.focus == Focus::Tree;
             let mut st = Style::default();
+            if self.pixels {
+                // Seleção suave, com a marca de destaque quando a árvore tem o foco.
+                if selected {
+                    st = st.bg(if focused { card_sel } else { card });
+                    buf.set_style(Rect::new(area.x, y, w, 1), st);
+                    if focused {
+                        buf.set_style(Rect::new(area.x, y, 1, 1), Style::default().bg(accent));
+                    }
+                }
+                let indent = "  ".repeat(n.depth);
+                let x = area.x + pad;
+                let room = w.saturating_sub(pad) as usize;
+                let name_st = if n.is_dir { st.fg(accent) } else { st };
+                let (used, _) = buf.set_stringn(x, y, format!("{indent}{mark}"), room, st.fg(soft));
+                buf.set_stringn(used, y, &n.name, room.saturating_sub((used - x) as usize), name_st);
+                continue;
+            }
             if n.is_dir {
                 st = st.fg(Color::Blue).add_modifier(Modifier::BOLD);
             }
-            if t.top + row == t.sel {
-                let sel = if self.focus == Focus::Tree { Modifier::REVERSED } else { Modifier::UNDERLINED };
+            if selected {
+                let sel = if focused { Modifier::REVERSED } else { Modifier::UNDERLINED };
                 st = st.add_modifier(sel);
                 buf.set_style(Rect::new(area.x, y, w, 1), st);
             }
@@ -1998,9 +2035,7 @@ impl App {
         match &self.mode {
             Mode::Scroll => " ROLAGEM  setas · PgUp/PgDn · g topo · outra tecla volta".into(),
             _ if !self.msg.is_empty() => format!(" {}", self.msg),
-            _ if self.focus != Focus::Main => {
-                format!(" leve {} · Ctrl-A ? ajuda", env!("CARGO_PKG_VERSION"))
-            }
+            _ if self.focus != Focus::Main => " Ctrl-A ? ajuda".into(),
             _ if self.show_home() => {
                 if self.home_cmd_typing {
                     " comando que continua esta conversa (ex.: claude-strata) · Enter guarda · vazio volta a claude".into()

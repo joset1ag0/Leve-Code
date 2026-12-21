@@ -466,12 +466,26 @@ impl App {
             Mode::Form(form) => cursor = self.draw_form(f, form),
             Mode::Screen(s) => cursor = self.draw_screen(f, s),
             Mode::Help => {
-                let area = centered(f.area(), 76, 38);
+                // Do tamanho do texto, com um espaço de cada lado, como os outros painéis.
+                let w = HELP.lines().map(|l| l.chars().count()).max().unwrap_or(0) as u16 + 4;
+                let h = HELP.lines().count() as u16 + 2;
+                let area = centered(f.area(), w, h);
                 self.panel_rect = area;
                 f.render_widget(Clear, area);
                 self.rounds.retain(|(r, _)| !r.intersects(area));
+                self.round(area, "painel");
+                let (bg, _, _, soft) = self.tones();
+                let edge = if self.pixels { bg } else { soft };
                 let title = format!(" sobre · leve {} ", env!("CARGO_PKG_VERSION"));
-                f.render_widget(Paragraph::new(HELP).block(Block::bordered().title(title)), area);
+                let block = Block::bordered()
+                    .style(Style::default().bg(bg))
+                    .border_style(Style::default().fg(edge))
+                    .title(title)
+                    .title_style(Style::default().fg(Color::Reset).add_modifier(Modifier::BOLD));
+                let inner = block.inner(area);
+                f.render_widget(block, area);
+                let text = Rect { x: inner.x + 1, width: inner.width.saturating_sub(1), ..inner };
+                f.render_widget(Paragraph::new(HELP), text);
             }
             Mode::Normal | Mode::Leader | Mode::Scroll => {}
             _ => {
