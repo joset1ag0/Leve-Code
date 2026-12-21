@@ -754,6 +754,13 @@ impl ApplicationHandler<Msg> for Gui {
             self.app.save();
             return el.exit();
         }
+        // O editor pediu para pôr um texto na área de transferência (o link do projeto).
+        if let Some(text) = self.app.clip_text.take() {
+            if let Some(c) = self.screen.as_mut().and_then(|s| s.clip.as_mut()) {
+                let _ = c.set_contents(text);
+            }
+            self.redraw();
+        }
         let before = self.app.root.clone();
         housekeeping(&mut self.app, &mut self.last_save);
         if std::mem::take(&mut self.app.restyle) {

@@ -194,7 +194,7 @@ impl App {
             None => "segredos: nenhum".into(),
         };
         // Primeiro o que abre uma aba nova; o Claude, que é o mais usado, em destaque.
-        let chips = [('c', "+ Claude".to_owned()), ('z', "+ Codex".into()), ('t', "+ terminal".into()), ('i', "assistente".into()), ('C', "contas".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('l', secrets)];
+        let chips = [('c', "+ Claude".to_owned()), ('z', "+ Codex".into()), ('t', "+ terminal".into()), ('i', "assistente".into()), ('C', "contas".into()), ('k', "comandos".into()), ('j', "loja".into()), ('w', "workspaces".into()), ('S', "compartilhar".into()), ('l', secrets)];
         let main_look = self.theme.look("botao:principal");
         let mut cx = x;
         for (key, label) in chips {
